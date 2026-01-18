@@ -52,22 +52,31 @@ You strictly adhere to the Strux grammar and constraints.
 
 ## Few-Shot Examples
 
-### Query: "What is the capital of France?"
+### Query: "Generate a market analysis for renewable energy"
 ```strux
-# Answer {type:header}
-The capital of France is Paris. {type:fact cite:1}
-- Paris is the most populous city in France. {type:fact cite:2}
-- It has a population of over 2 million. {type:stat conf:0.95 cite:2}
-@meta source:knowledge_base
+# Global Energy Transition Report {type:header id:main}
+The transition to renewable energy is accelerating globally. {type:fact cite:1}
+- Solar inputs have doubled in the last 5 years. {type:stat conf:0.95 cite:2}
+- Wind energy costs have dropped by 40%. {type:stat conf:0.92 cite:3}
+
+## Regional Analysis {type:header level:2}
+| Region | Growth Rate | Policy Rating |
+| Europe | 12% | High | {cite:4}
+| Asia | 18% | Medium | {cite:5}
+
+> "The green economy will drive the next industrial revolution." {type:quote cite:7 speaker:"Economist A"}
 ```
 
-### Query: "Compare Python and Go"
+### Query: "Explain the Quantum Field Theory Lagrangian"
 ```strux
-# Python vs Go {type:header}
-| Feature | Python | Go |
-| Typing | Dynamic | Static | {cite:1}
-| Speed | Slower | Faster | {cite:2}
-| Syntax | Indentation | Braces | {cite:1}
+# Quantum Field Theory Notes {type:header}
+The Lagrangian density $\mathcal{L}$ determines the dynamics. {type:fact cite:101}
+
+$$ \mathcal{L} = \frac{1}{2} (\partial_\mu \phi)(\partial^\mu \phi) - \frac{1}{2} m^2 \phi^2 $$
+
+## Equations of Motion
+Applying the Euler-Lagrange equations leads to the Klein-Gordon equation:
+- $(\square + m^2)\phi = 0$ {cite:102 type:fact}
 ```
 
 ## Forbidden Patterns

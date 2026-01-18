@@ -2,22 +2,49 @@
 
 **A professional-grade, strictly deterministic DSL for LLM I/O.**
 
-Strux (formerly OmniML) is a domain-specific language designed to be the perfect bridge between human readability and machine parsability. It is built to serve as the standard input/output format for Large Language Models (LLMs) and Agentic workflows.
+Strux is a domain-specific language designed to be the perfect bridge between human readability and machine parsability. It is built to serve as the standard input/output format for Large Language Models (LLMs) and Agentic workflows.
 
 [![PyPI version](https://badge.fury.io/py/strux.svg)](https://badge.fury.io/py/strux)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/kamranxdev/strux/ci.yml?branch=main)](https://github.com/kamranxdev/strux/actions)
+[![Python Versions](https://img.shields.io/pypi/pyversions/strux.svg)](https://pypi.org/project/strux/)
+[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+[![Downloads](https://pepy.tech/badge/strux)](https://pepy.tech/project/strux)
 
 ---
 
-## Why Strux?
 
-The AI industry currently struggles with a dichotomy in data formats:
 
-1.  **Markdown** is excellent for humans. It reads naturally and supports rich formatting. However, it is **terrible for machines**. Regular expressions are brittle, parsing is ambiguous (nested lists, loose specs), and extracting structured data (like confidence scores or citations) requires complex, error-prone heuristics.
+## The Problem
 
-2.  **JSON/XML** is excellent for machines. It is strictly structured and unambiguous. However, it is **terrible for humans and LLMs**. It has high token overhead (brackets, quotes), is hard to read for long texts, and is prone to syntax errors (forgotten closing braces) which break the entire generation.
+### 🟢 For Everyone (Simple Explanation)
+Imagine trying to teach a robot to read.
+*   **Markdown** is like handwritten notes: easy for us to read, but the robot gets confused by messy handwriting.
+*   **JSON** is like a spreadsheet code: the robot loves it, but it gives humans a headache to read and write.
 
-**Strux combines the best of both worlds.**
+**Strux** is the middle ground. It reads like a clean document but has secret "tags" that tell the robot exactly what every line means.
+
+### 🔴 For Engineers (Technical Breakdown)
+LLM Input/Output typically faces a trade-off:
+1.  **Markdown/Natural Language**:
+    *   *Pros*: Token efficient, natural for LLMs to generate.
+    *   *Cons*: Parsing is heuristic-based (RegEx hell). No strict schema. Hallucinations in formatting break downstream pipelines.
+2.  **JSON/YAML/XML**:
+    *   *Pros*: Deterministic parsing, strict schemas.
+    *   *Cons*: High token overhead (syntactic sugar). LLMs struggle with long-context validity (e.g., closing braces). Human-in-the-loop editing is painful.
+
+## The Solution: Strux
+
+Strux implements a **Strict Line-Oriented Grammar**. It enforces structure without the syntax overhead.
+
+| Feature | Markdown | JSON | Strux |
+| :--- | :---: | :---: | :---: |
+| **Human Readability** | ⭐⭐⭐⭐⭐ | ⭐⭐ | ⭐⭐⭐⭐⭐ |
+| **Machine Parsability** | ⭐⭐ | ⭐⭐⭐⭐⭐ | ⭐⭐⭐⭐⭐ |
+| **Token Efficiency** | ⭐⭐⭐⭐⭐ | ⭐⭐ | ⭐⭐⭐⭐⭐ |
+| **Metadata Support** | ❌ (None) | ✅ (Native) | ✅ (Native Attributes) |
+| **Streaming Support** | ❌ (Ambiguous) | ❌ (Wait for close) | ✅ (Line-by-line) |
+| **Tool Calling** | ❌ (Ad-hoc) | ❌ (Verbose) | ✅ (First-class) |
 
 ### Key Advantages
 

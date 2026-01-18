@@ -1,0 +1,31 @@
+@meta system: "linux"
+@meta kernel: "5.15.0"
+
+# Debugging Log: Svc Crash {type:header ticket:8821}
+
+## Incident Summary
+The authentication service crashed at 03:00 UTC. {type:fact cite:log_22}
+- Error code: `SIGSEGV` (Segmentation Fault). {cite:log_22}
+- Affected users: 15% of active sessions. {type:stat conf:1.0}
+
+## Stack Trace Analysis
+The crash occurred in the memory allocation module.
+```rust
+fn handle_request(req: Request) {
+    let user_ptr = unsafe { get_user_ptr(req.id) };
+    // Crash happens here due to null pointer dereference
+    println!("User: {:?}", *user_ptr);
+}
+```
+
+## Remediation Steps
+1. Revert deployment `v2.1.0`. {status:done}
+2. Patch `get_user_ptr` to return `Option<Box<User>>`. {status:in_progress}
+3. Run stress tests. {status:pending}
+
+@tool git_revert --hash=a1b2c3d
+Reverting commit a1b2c3d...
+Success: HEAD is now at e5f6g7h.
+@endtool
+
+System restored to stable state. {time:"03:45 UTC"}

@@ -1,4 +1,0 @@
-@tool weather_api --city=London
-Getting weather data...
-@endtool
-The weather is rainy. {cite:1}

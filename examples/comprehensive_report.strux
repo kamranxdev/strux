@@ -1,0 +1,33 @@
+@meta author: "AI Analyst"
+@meta date: "2025-10-27"
+@meta classification: "Confidential"
+
+# Global Energy Transition Report {type:header id:main_title}
+
+The transition to renewable energy is accelerating globally. {type:fact cite:1}
+- Solar inputs have doubled in the last 5 years. {type:stat conf:0.95 cite:2}
+- Wind energy costs have dropped by 40%. {type:stat conf:0.92 cite:3}
+
+## Regional Analysis {type:header level:2}
+
+| Region | Growth Rate | Primary Source | Policy Rating |
+| Europe | 12% | Wind | High | {cite:4}
+| Asia | 18% | Solar | Medium | {cite:5}
+| North America | 8% | Mixed | Medium | {cite:6}
+
+## Economic Impact {type:section}
+
+> "The green economy will drive the next industrial revolution." {type:quote cite:7 speaker:"Economist A"}
+
+Implementation requires significant capital investment:
+1. Grid modernization ($5T estimated). {cite:8}
+2. Battery storage infrastructure ($2T estimated). {cite:8}
+
+@tool data_visualizer --type=bar --data="energy_growth.json"
+Generating growth chart...
+[Chart: Global Energy Growth 2020-2025]
+@endtool
+
+The following equation models the projected efficiency gain:
+$$ E_{gain} = \int_{0}^{t} \alpha(x) dx $$
+where $\alpha$ is the adoption coefficient. {cite:9}

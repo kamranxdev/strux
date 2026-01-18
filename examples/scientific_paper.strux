@@ -1,0 +1,28 @@
+@meta domain: "Physics"
+@meta visual: "MathJax"
+
+# Quantum Field Theory Notes {type:header}
+
+The Lagrangian density $\mathcal{L}$ determines the dynamics of the field. {type:fact cite:101}
+For a scalar field $\phi$, it is given by:
+
+$$ \mathcal{L} = \frac{1}{2} (\partial_\mu \phi)(\partial^\mu \phi) - \frac{1}{2} m^2 \phi^2 $$
+
+## Equations of Motion
+Applying the Euler-Lagrange equations:
+$$ \partial_\mu \left( \frac{\partial \mathcal{L}}{\partial (\partial_\mu \phi)} \right) - \frac{\partial \mathcal{L}}{\partial \phi} = 0 $$
+
+This leads to the Klein-Gordon equation:
+- $(\square + m^2)\phi = 0$ {cite:102 type:fact}
+- Here $\square = \partial_\mu \partial^\mu$. {cite:102}
+
+## Perturbation Theory
+We expand the interaction term as:
+$$ H_{int} = \frac{\lambda}{4!} \phi^4 $$
+
+@tool compute_diagram --order=2
+Computing Feynman diagrams...
+Result: 3 connected diagrams found.
+@endtool
+
+The cross-section $\sigma$ is approximately $O(\lambda^2)$. {type:est conf:0.8}
