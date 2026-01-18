@@ -1,0 +1,277 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Strux AST",
+    "type": "object",
+    "properties": {
+        "version": {
+            "type": "string",
+            "const": "1.0"
+        },
+        "blocks": {
+            "type": "array",
+            "items": {
+                "$ref": "#/definitions/Block"
+            }
+        }
+    },
+    "required": [
+        "version",
+        "blocks"
+    ],
+    "definitions": {
+        "Block": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "meta",
+                        "header",
+                        "paragraph",
+                        "list_item",
+                        "quote",
+                        "code",
+                        "tool",
+                        "table"
+                    ]
+                },
+                "content": {
+                    "type": [
+                        "string",
+                        "array",
+                        "object"
+                    ]
+                },
+                "attributes": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": [
+                            "string",
+                            "number",
+                            "boolean"
+                        ]
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "attributes"
+            ],
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {
+                            "kind": {
+                                "const": "meta"
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "content": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "content"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "kind": {
+                                "const": "header"
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "content": {
+                                "$ref": "#/definitions/InlineContent"
+                            }
+                        },
+                        "required": [
+                            "content"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "kind": {
+                                "const": "paragraph"
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "content": {
+                                "$ref": "#/definitions/InlineContent"
+                            }
+                        },
+                        "required": [
+                            "content"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "kind": {
+                                "const": "list_item"
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "content": {
+                                "$ref": "#/definitions/InlineContent"
+                            }
+                        },
+                        "required": [
+                            "content"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "kind": {
+                                "const": "quote"
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "content": {
+                                "$ref": "#/definitions/InlineContent"
+                            }
+                        },
+                        "required": [
+                            "content"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "kind": {
+                                "const": "code"
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "content": {
+                                "type": "string",
+                                "description": "The raw code content"
+                            },
+                            "language": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "content",
+                            "language"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "kind": {
+                                "const": "tool"
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "content": {
+                                "type": "string",
+                                "description": "Tool input/output body"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "args": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "content",
+                            "name"
+                        ]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": {
+                            "kind": {
+                                "const": "table"
+                            }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "content": {
+                                "type": "array",
+                                "items": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        },
+                        "required": [
+                            "content"
+                        ]
+                    }
+                }
+            ]
+        },
+        "InlineContent": {
+            "type": "array",
+            "items": {
+                "oneOf": [
+                    {
+                        "type": "string"
+                    },
+                    {
+                        "$ref": "#/definitions/InlineNode"
+                    }
+                ]
+            }
+        },
+        "InlineNode": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "text",
+                        "bold",
+                        "italic",
+                        "code",
+                        "link",
+                        "image",
+                        "math"
+                    ]
+                },
+                "text": {
+                    "type": "string"
+                },
+                "url": {
+                    "type": "string"
+                },
+                "content": {
+                    "$ref": "#/definitions/InlineContent"
+                }
+            },
+            "required": [
+                "kind"
+            ]
+        }
+    }
+}
