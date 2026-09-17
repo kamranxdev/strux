@@ -1,21 +1,67 @@
 import re
 import os
+from enum import Enum
+from typing import NamedTuple, Any, List, Generator
 from .parser import (
-    RX_META, RX_HEADER, RX_LIST, RX_QUOTE, RX_CODE_START, RX_CODE_END,
-    RX_TOOL_START, RX_TOOL_END, RX_TABLE, RX_ATTRS_BLOCK, RX_IMPORT, RX_DEF, RX_VAR,
-    parse_attrs, parse_inline, substitute_vars, parse_attr_body
+    RX_META, RX_HEADER, RX_LIST, RX_QUOTE, RX_CODE_START,
+    RX_TOOL_START, RX_TOOL_END, RX_TABLE, RX_TABLE_SEPARATOR, RX_ATTRS_BLOCK,
+    RX_IMPORT, RX_DEF, RX_VAR,
+    parse_attrs, parse_inline, substitute_vars, parse_attr_body, parse_tool_args
 )
 
+class StreamEventType(str, Enum):
+    BLOCK_START = "block_start"
+    DELTA = "delta"
+    BLOCK_END = "block_end"
+
+class StreamEvent(NamedTuple):
+    event_type: StreamEventType
+    kind: str
+    data: Any
+
 class StreamParser:
-    def __init__(self, context=None, base_path="."):
+    def __init__(self, context=None, base_path=".", max_depth=10):
         self.buffer = ""
         self.state = 'NORMAL'
         self.current_block = None
         self.context = context if context is not None else {}
         self.base_path = base_path
         self.pending_blocks = []
+        self.max_depth = max_depth
+        self.depth = 0
+        self.visited_paths = set()
 
-    def feed(self, chunk):
+    def feed_events(self, chunk: str) -> Generator[StreamEvent, None, None]:
+        """
+        Progressive event-driven streaming: yields fine-grained events as tokens arrive,
+        eliminating UI freeze during long code block, table, or tool generation.
+        """
+        self.buffer += chunk
+
+        while True:
+            newline_pos = self.buffer.find('\n')
+            if newline_pos == -1:
+                # If inside code or tool, yield partial token delta
+                if self.state in ('CODE', 'TOOL') and self.buffer:
+                    yield StreamEvent(StreamEventType.DELTA, self.state.lower(), self.buffer)
+                break
+
+            line = self.buffer[:newline_pos]
+            self.buffer = self.buffer[newline_pos+1:]
+
+            # Check for block transitions
+            old_state = self.state
+            block = self._process_line(line)
+
+            if old_state != self.state and self.state != 'NORMAL':
+                yield StreamEvent(StreamEventType.BLOCK_START, self.state.lower(), self.current_block)
+
+            if block:
+                yield StreamEvent(StreamEventType.BLOCK_END, block.get('kind', 'block'), block)
+            elif self.state in ('CODE', 'TOOL'):
+                yield StreamEvent(StreamEventType.DELTA, self.state.lower(), line + "\n")
+
+    def feed(self, chunk: str) -> List[Any]:
         self.buffer += chunk
         new_blocks = []
         
@@ -35,15 +81,12 @@ class StreamParser:
         self.pending_blocks = []
         return result
 
-    def close(self):
+    def close(self) -> List[Any]:
         result = []
-        # Process remaining buffer
         if self.buffer:
            block = self._process_line(self.buffer)
            if block: result.append(block)
            
-        # If still in a block, emit it
-        # Specifically for Table, we need to flush it.
         if self.current_block:
              result.append(self.current_block)
              self.current_block = None
@@ -54,24 +97,27 @@ class StreamParser:
         return result
 
     def _process_line(self, line):
-        clean_line = line.rstrip('\r')
+        clean_line = line.rstrip('\r\n')
+        if self.state != 'CODE':
+            clean_line = clean_line.rstrip()
         
         # Check Table State Continuation
         if self.state == 'TABLE':
             m_table = RX_TABLE.match(clean_line)
             if m_table:
-                # Continue Table
-                row = self._parse_table_row(m_table)
+                if RX_TABLE_SEPARATOR.match(clean_line):
+                    return None
+                row, row_attrs = self._parse_table_row(m_table)
                 self.current_block['content'].append(row)
+                if 'row_attributes' not in self.current_block:
+                    self.current_block['row_attributes'] = [self.current_block.get('attributes', {})]
+                self.current_block['row_attributes'].append(row_attrs)
                 return None
             else:
-                # End Table
                 table_block = self.current_block
                 self.current_block = None
                 self.state = 'NORMAL'
                 self.pending_blocks.append(table_block)
-                # Fall through to process this line as normal (non-table)
-                # We interpret this line again from scratch
                 pass 
 
         # Check Def
@@ -83,20 +129,34 @@ class StreamParser:
             self.context[key] = val
             return None
 
-        # Check Import
+        # Check Import with sandboxing
         m = RX_IMPORT.match(clean_line)
         if m:
+            if self.depth >= self.max_depth:
+                return None
             raw_path = m.group('path')
             rel_path = substitute_vars(raw_path, self.context)
-            abs_path = os.path.normpath(os.path.join(self.base_path, rel_path))
+            norm_base = os.path.abspath(self.base_path)
+            abs_path = os.path.abspath(os.path.join(norm_base, rel_path))
+            try:
+                common = os.path.commonpath([abs_path, norm_base])
+                if common != norm_base or abs_path in self.visited_paths:
+                    return None
+            except ValueError:
+                return None
+            
             if os.path.exists(abs_path):
                 try:
+                    self.visited_paths.add(abs_path)
                     with open(abs_path, 'r', encoding='utf-8') as f:
                         imported_text = f.read()
                     lines = imported_text.split('\n')
+                    old_depth = self.depth
+                    self.depth += 1
                     for l in lines:
                         blk = self._process_line(l)
                         if blk: self.pending_blocks.append(blk)
+                    self.depth = old_depth
                 except Exception:
                     pass
             return None
@@ -105,7 +165,8 @@ class StreamParser:
 
         # STATE: CODE
         if self.state == 'CODE':
-            if RX_CODE_END.match(clean_line):
+            closing_fence = self.current_block.get('fence', '```')
+            if clean_line.strip() == closing_fence:
                 blk = self.current_block
                 self.current_block = None
                 self.state = 'NORMAL'
@@ -139,30 +200,48 @@ class StreamParser:
         m = RX_CODE_START.match(clean_line)
         if m:
             self.state = 'CODE'
-            self.current_block = {'kind': 'code', 'language': m.group('lang'), 'content': '', 'attributes': {}}
+            fence = m.group('fence')
+            lang = m.group('lang') or 'text'
+            self.current_block = {'kind': 'code', 'fence': fence, 'language': lang, 'content': '', 'attributes': {}}
             return None
 
         # Tool
         m = RX_TOOL_START.match(clean_line)
         if m:
             self.state = 'TOOL'
-            self.current_block = {'kind': 'tool', 'name': m.group('name'), 'args': m.group('args'), 'content': '', 'attributes': {}}
+            raw_args = (m.group('args') or '').strip()
+            parsed_args = parse_tool_args(raw_args)
+            self.current_block = {
+                'kind': 'tool',
+                'name': m.group('name'),
+                'args': raw_args,
+                'parsed_args': parsed_args,
+                'content': '',
+                'attributes': {}
+            }
             return None
 
         # Table Start
         m_table = RX_TABLE.match(clean_line)
         if m_table:
+            if RX_TABLE_SEPARATOR.match(clean_line):
+                return None
             self.state = 'TABLE'
-            row = self._parse_table_row(m_table)
-            attrs = parse_attrs(m_table.group("attrs"))
-            self.current_block = {'kind': 'table', 'content': [row], 'attributes': attrs}
+            row, row_attrs = self._parse_table_row(m_table)
+            self.current_block = {
+                'kind': 'table',
+                'content': [row],
+                'attributes': row_attrs,
+                'row_attributes': [row_attrs]
+            }
             return None
 
         # Header
         m = RX_HEADER.match(clean_line)
         if m:
+            level = len(m.group('level'))
             content = parse_inline(m.group('content').strip())
-            return {'kind': 'header', 'content': content, 'attributes': parse_attrs(m.group('attrs'))}
+            return {'kind': 'header', 'level': level, 'content': content, 'attributes': parse_attrs(m.group('attrs'))}
 
         # List
         m = RX_LIST.match(clean_line)
@@ -216,4 +295,5 @@ class StreamParser:
                 curr_cell.append(raw_content[cidx])
                 cidx += 1
         cells.append("".join(curr_cell).strip())
-        return cells
+        row_attrs = parse_attrs(match.group("attrs"))
+        return cells, row_attrs
