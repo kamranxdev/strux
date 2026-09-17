@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "strux"
 version = "1.0.0"
 authors = [
-  { name="System", email="no-reply@strux.dev" },
+  { name="Kamran Khan", email="72748315+kamranxdev@users.noreply.github.com" },
 ]
 description = "A professional-grade, strictly deterministic DSL for LLM I/O"
 readme = "README.md"
@@ -18,7 +18,9 @@ classifiers = [
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/strux/strux"
+"Homepage" = "https://github.com/kamranxdev/strux"
+"Repository" = "https://github.com/kamranxdev/strux"
+"Issues" = "https://github.com/kamranxdev/strux/issues"
 
 [project.scripts]
 strux = "strux.cli:main"
