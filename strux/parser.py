@@ -7,7 +7,7 @@ from .errors import StruxSyntaxError
 # Regex Definitions
 RX_META = re.compile(r"^@meta (?P<key>[a-zA-Z0-9_]+):(?P<val>.+)$")
 RX_HEADER = re.compile(r"^(?P<level>#{1,6}) (?P<content>.+?)(?P<attrs> \{.*\})?$")
-RX_LIST = re.compile(r"^(?P<indent>\s*)(?:[-*+]|\d+\.) (?P<content>.+?)(?P<attrs> \{.*\})?$")
+RX_LIST = re.compile(r"^(?P<indent>\s*)(?P<marker>[-*+]|\d+\.) (?P<content>.+?)(?P<attrs> \{.*\})?$")
 RX_QUOTE = re.compile(r"^> (?P<content>.+?)(?P<attrs> \{.*\})?$")
 RX_CODE_START = re.compile(r"^(?P<fence>`{3,}|~{3,})\s*(?P<lang>\w+)?$")
 RX_TOOL_START = re.compile(r"^@tool (?P<name>\w+)(?:\s+(?P<args>.*))?$")
@@ -19,7 +19,32 @@ RX_IMPORT = re.compile(r'^@import "(?P<path>.*)"$')
 RX_DEF = re.compile(r'^@def (?P<key>\w+): (?P<val>.*)$')
 RX_VAR = re.compile(r'\{\{(?P<key>\w+)\}\}')
 
-# Helper for parsing attribute string: key:val key:"val with space"
+def _cast_primitive(val_str):
+    """Cast unquoted attribute strings to Python native primitives (int, float, bool, None)."""
+    if not isinstance(val_str, str):
+        return val_str
+    low = val_str.lower()
+    if low == 'true':
+        return True
+    if low == 'false':
+        return False
+    if low in ('null', 'none'):
+        return None
+    # Check integer
+    if re.fullmatch(r"[-+]?\d+", val_str):
+        try:
+            return int(val_str)
+        except ValueError:
+            pass
+    # Check float
+    if re.fullmatch(r"[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", val_str):
+        try:
+            return float(val_str)
+        except ValueError:
+            pass
+    return val_str
+
+# Helper for parsing attribute string: key:val key:"val with space" key:[1, 2]
 def parse_attr_body(body_str, line_no=None, source_line=None):
     if not body_str: return {}
     
@@ -84,13 +109,56 @@ def parse_attr_body(body_str, line_no=None, source_line=None):
             
             value = "".join(val_parts)
             idx += 1 # Skip closing quote
+
+        elif quote_char == '[':
+            # Array/List value: [item1, item2, ...]
+            idx += 1
+            arr_items = []
+            while idx < n:
+                while idx < n and (body_str[idx].isspace() or body_str[idx] == ','):
+                    idx += 1
+                if idx >= n:
+                    raise StruxSyntaxError(f"Unclosed array for key '{key}'", line=line_no, source_line=source_line)
+                if body_str[idx] == ']':
+                    idx += 1
+                    break
+                
+                item_char = body_str[idx]
+                if item_char in ('"', "'"):
+                    idx += 1
+                    item_parts = []
+                    while idx < n:
+                        c = body_str[idx]
+                        if c == '\\':
+                            if idx + 1 < n:
+                                item_parts.append(body_str[idx+1])
+                                idx += 2
+                            else:
+                                raise StruxSyntaxError("Unfinished escape sequence in array", line=line_no, source_line=source_line)
+                        elif c == item_char:
+                            break
+                        else:
+                            item_parts.append(c)
+                            idx += 1
+                    else:
+                        raise StruxSyntaxError(f"Unclosed quote in array for key '{key}'", line=line_no, source_line=source_line)
+                    arr_items.append("".join(item_parts))
+                    idx += 1
+                else:
+                    item_start = idx
+                    while idx < n and not body_str[idx].isspace() and body_str[idx] not in (',', ']'):
+                        idx += 1
+                    raw_item = body_str[item_start:idx]
+                    arr_items.append(_cast_primitive(raw_item))
+            value = arr_items
             
         else:
             # Unquoted value terminates at whitespace or comma
             val_start = idx
             while idx < n and not body_str[idx].isspace() and body_str[idx] != ',':
                 idx += 1
-            value = body_str[val_start:idx]
+            raw_value = body_str[val_start:idx]
+            value = _cast_primitive(raw_value)
             
         # Optional comma following value
         if idx < n and body_str[idx] == ',':
@@ -126,6 +194,49 @@ def parse_tool_args(args_str):
             return parse_attr_body(args_str[1:-1])
         except Exception:
             pass
+    # Parse CLI flags or key=value / key:value pairs (e.g. --type=bar --data="energy_growth.json")
+    try:
+        tokens = shlex.split(args_str)
+        args_dict = {}
+        positional = []
+        i = 0
+        while i < len(tokens):
+            token = tokens[i]
+            if token.startswith('--'):
+                flag = token[2:]
+                if '=' in flag:
+                    k, v = flag.split('=', 1)
+                    args_dict[k] = _cast_primitive(v)
+                elif i + 1 < len(tokens) and not tokens[i+1].startswith('-'):
+                    args_dict[flag] = _cast_primitive(tokens[i+1])
+                    i += 1
+                else:
+                    args_dict[flag] = True
+            elif token.startswith('-') and len(token) > 1:
+                flag = token[1:]
+                if '=' in flag:
+                    k, v = flag.split('=', 1)
+                    args_dict[k] = _cast_primitive(v)
+                elif i + 1 < len(tokens) and not tokens[i+1].startswith('-'):
+                    args_dict[flag] = _cast_primitive(tokens[i+1])
+                    i += 1
+                else:
+                    args_dict[flag] = True
+            elif '=' in token:
+                k, v = token.split('=', 1)
+                args_dict[k] = _cast_primitive(v)
+            elif ':' in token:
+                k, v = token.split(':', 1)
+                args_dict[k] = _cast_primitive(v)
+            else:
+                positional.append(_cast_primitive(token))
+            i += 1
+        if positional:
+            args_dict['_args'] = positional
+        if args_dict:
+            return args_dict
+    except Exception:
+        pass
     return {}
 
 def substitute_vars(text, context):
@@ -137,6 +248,22 @@ def substitute_vars(text, context):
             val = val.replace('\r', '').replace('\n', ' ')
         return val
     return RX_VAR.sub(replace, text)
+
+def _parse_table_alignments(sep_line):
+    parts = [p.strip() for p in sep_line.strip().strip('|').split('|')]
+    alignments = []
+    for p in parts:
+        has_left = p.startswith(':')
+        has_right = p.endswith(':')
+        if has_left and has_right:
+            alignments.append('center')
+        elif has_right:
+            alignments.append('right')
+        elif has_left:
+            alignments.append('left')
+        else:
+            alignments.append('left')
+    return alignments
 
 
 # Inline Parsing
@@ -471,10 +598,18 @@ def _parse_lines(lines, context=None, base_path=".", visited_paths=None, depth=0
         if m:
             content = parse_inline(m.group('content').strip())
             attrs = parse_attrs(m.group('attrs'), line_no=line_no, source_line=clean_line)
+            marker = m.group('marker')
+            ordered = marker.endswith('.')
+            indent = len(m.group('indent'))
+            index = int(marker[:-1]) if ordered else None
             blocks.append({
                 'kind': 'list_item',
                 'content': content,
                 'attributes': attrs,
+                'ordered': ordered,
+                'indent': indent,
+                'marker': marker,
+                'index': index,
                 'loc': {'line': line_no}
             })
             continue
@@ -496,6 +631,8 @@ def _parse_lines(lines, context=None, base_path=".", visited_paths=None, depth=0
         m_table = RX_TABLE.match(clean_line)
         if m_table:
             if RX_TABLE_SEPARATOR.match(clean_line):
+                if blocks and blocks[-1]['kind'] == 'table':
+                    blocks[-1]['alignments'] = _parse_table_alignments(clean_line)
                 continue
 
             raw_content = m_table.group("content")
@@ -536,6 +673,7 @@ def _parse_lines(lines, context=None, base_path=".", visited_paths=None, depth=0
                     'content': [cells],
                     'attributes': attrs,
                     'row_attributes': [row_attrs],
+                    'alignments': [],
                     'loc': {'line': line_no},
                     'row_lines': [line_no]
                 })

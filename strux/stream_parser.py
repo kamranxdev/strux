@@ -30,36 +30,54 @@ class StreamParser:
         self.max_depth = max_depth
         self.depth = 0
         self.visited_paths = set()
+        self._partial_emitted = 0
 
     def feed_events(self, chunk: str) -> Generator[StreamEvent, None, None]:
         """
         Progressive event-driven streaming: yields fine-grained events as tokens arrive,
         eliminating UI freeze during long code block, table, or tool generation.
+        Emits strictly incremental deltas without buffer duplication.
         """
         self.buffer += chunk
 
         while True:
             newline_pos = self.buffer.find('\n')
             if newline_pos == -1:
-                # If inside code or tool, yield partial token delta
-                if self.state in ('CODE', 'TOOL') and self.buffer:
-                    yield StreamEvent(StreamEventType.DELTA, self.state.lower(), self.buffer)
+                # If inside code, tool, or paragraph, yield incremental partial token delta
+                if self.buffer:
+                    unemitted = self.buffer[self._partial_emitted:]
+                    if unemitted:
+                        target_kind = self.state.lower()
+                        yield StreamEvent(StreamEventType.DELTA, target_kind, unemitted)
+                        self._partial_emitted = len(self.buffer)
                 break
 
             line = self.buffer[:newline_pos]
             self.buffer = self.buffer[newline_pos+1:]
+            unemitted = line[self._partial_emitted:]
+            self._partial_emitted = 0
+
+            # Yield remaining delta for the line if in streaming block
+            if self.state in ('CODE', 'TOOL'):
+                yield StreamEvent(StreamEventType.DELTA, self.state.lower(), unemitted + "\n")
+            elif self.state == 'NORMAL' and unemitted and not line.strip().startswith(('#', '-', '*', '+', '|', '>', '@', '`', '~')):
+                yield StreamEvent(StreamEventType.DELTA, 'normal', unemitted)
 
             # Check for block transitions
             old_state = self.state
             block = self._process_line(line)
+
+            # Flush any pending blocks (such as completed tables)
+            if self.pending_blocks:
+                for pblock in self.pending_blocks:
+                    yield StreamEvent(StreamEventType.BLOCK_END, pblock.get('kind', 'block'), pblock)
+                self.pending_blocks = []
 
             if old_state != self.state and self.state != 'NORMAL':
                 yield StreamEvent(StreamEventType.BLOCK_START, self.state.lower(), self.current_block)
 
             if block:
                 yield StreamEvent(StreamEventType.BLOCK_END, block.get('kind', 'block'), block)
-            elif self.state in ('CODE', 'TOOL'):
-                yield StreamEvent(StreamEventType.DELTA, self.state.lower(), line + "\n")
 
     def feed(self, chunk: str) -> List[Any]:
         self.buffer += chunk
@@ -96,6 +114,12 @@ class StreamParser:
         self.pending_blocks = []
         return result
 
+    def close_events(self) -> Generator[StreamEvent, None, None]:
+        """Flushes remaining buffers and yields final block events."""
+        final_blocks = self.close()
+        for block in final_blocks:
+            yield StreamEvent(StreamEventType.BLOCK_END, block.get('kind', 'block'), block)
+
     def _process_line(self, line):
         clean_line = line.rstrip('\r\n')
         if self.state != 'CODE':
@@ -106,6 +130,8 @@ class StreamParser:
             m_table = RX_TABLE.match(clean_line)
             if m_table:
                 if RX_TABLE_SEPARATOR.match(clean_line):
+                    from .parser import _parse_table_alignments
+                    self.current_block['alignments'] = _parse_table_alignments(clean_line)
                     return None
                 row, row_attrs = self._parse_table_row(m_table)
                 self.current_block['content'].append(row)
@@ -232,7 +258,8 @@ class StreamParser:
                 'kind': 'table',
                 'content': [row],
                 'attributes': row_attrs,
-                'row_attributes': [row_attrs]
+                'row_attributes': [row_attrs],
+                'alignments': []
             }
             return None
 
@@ -247,7 +274,19 @@ class StreamParser:
         m = RX_LIST.match(clean_line)
         if m:
             content = parse_inline(m.group('content').strip())
-            return {'kind': 'list_item', 'content': content, 'attributes': parse_attrs(m.group('attrs'))}
+            marker = m.group('marker')
+            ordered = marker.endswith('.')
+            indent = len(m.group('indent'))
+            index = int(marker[:-1]) if ordered else None
+            return {
+                'kind': 'list_item',
+                'content': content,
+                'attributes': parse_attrs(m.group('attrs')),
+                'ordered': ordered,
+                'indent': indent,
+                'marker': marker,
+                'index': index
+            }
 
         # Quote
         m = RX_QUOTE.match(clean_line)
