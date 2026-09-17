@@ -18,17 +18,18 @@
 
 <meta_block> ::= "@meta" <space> <key> ":" <value_str>
 
-<header_block> ::= "#" <space> <text_content> <optional_attributes>
+<header_block> ::= <header_prefix> <space> <text_content> <optional_attributes>
+<header_prefix> ::= "#" | "##" | "###" | "####" | "#####" | "######"
 
 <list_item_block> ::= "-" <space> <text_content> <optional_attributes>
 
 <quote_block> ::= ">" <space> <text_content> <optional_attributes>
 
-<code_fence_start> ::= "```" <space> <lang_identifier>
+<code_fence_start> ::= "```" (<space>? <lang_identifier>)?
 <code_fence_end>   ::= "```"
 <code_content>     ::= <any_text>  ; Only valid inside code state
 
-<tool_start>   ::= "@tool" <space> <tool_name> <space> <tool_args>
+<tool_start>   ::= "@tool" <space> <tool_name> (<space> <tool_args>)?
 <tool_end>     ::= "@endtool"
 <tool_content> ::= <any_text>  ; Only valid inside tool state
 
@@ -68,7 +69,7 @@
                    | <image>
                    | <plain_text>
 
-<bold_text>   ::= "*" <text_content_no_bold> "*"
+<bold_text>   ::= ("*" <text_content_no_bold> "*") | ("**" <text_content_no_bold> "**")
 <italic_text> ::= "_" <text_content_no_italic> "_"
 <inline_code> ::= "`" <code_text> "`"
 <math>        ::= <inline_math> | <block_math>

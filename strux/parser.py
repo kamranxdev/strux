@@ -1,38 +1,35 @@
 import re
 import shlex
 import os
+import json
+from .errors import StruxSyntaxError
 
 # Regex Definitions
 RX_META = re.compile(r"^@meta (?P<key>[a-zA-Z0-9_]+):(?P<val>.+)$")
-RX_HEADER = re.compile(r"^# (?P<content>.+?)(?P<attrs> \{.*\})?$")
-RX_LIST = re.compile(r"^- (?P<content>.+?)(?P<attrs> \{.*\})?$")
+RX_HEADER = re.compile(r"^(?P<level>#{1,6}) (?P<content>.+?)(?P<attrs> \{.*\})?$")
+RX_LIST = re.compile(r"^(?P<indent>\s*)(?:[-*+]|\d+\.) (?P<content>.+?)(?P<attrs> \{.*\})?$")
 RX_QUOTE = re.compile(r"^> (?P<content>.+?)(?P<attrs> \{.*\})?$")
-RX_CODE_START = re.compile(r"^``` (?P<lang>\w+)$")
-RX_CODE_END = re.compile(r"^```$")
-RX_TOOL_START = re.compile(r"^@tool (?P<name>\w+) (?P<args>.*)$")
+RX_CODE_START = re.compile(r"^(?P<fence>`{3,}|~{3,})\s*(?P<lang>\w+)?$")
+RX_TOOL_START = re.compile(r"^@tool (?P<name>\w+)(?:\s+(?P<args>.*))?$")
 RX_TOOL_END = re.compile(r"^@endtool$")
 RX_TABLE = re.compile(r"^\|(?P<content>.+)\|(?P<attrs> \{.*\})?$")
-RX_ATTRS_BLOCK = re.compile(r" \{(?P<body>.*)\}$")
+RX_TABLE_SEPARATOR = re.compile(r"^\|(\s*:?-+:?\s*\|)+\s*$")
+RX_ATTRS_BLOCK = re.compile(r"\s+\{(?P<body>.*)\}$")
 RX_IMPORT = re.compile(r'^@import "(?P<path>.*)"$')
 RX_DEF = re.compile(r'^@def (?P<key>\w+): (?P<val>.*)$')
 RX_VAR = re.compile(r'\{\{(?P<key>\w+)\}\}')
 
 # Helper for parsing attribute string: key:val key:"val with space"
-def parse_attr_body(body_str):
+def parse_attr_body(body_str, line_no=None, source_line=None):
     if not body_str: return {}
     
-    # We implement a simple scanner for key:value pairs
     attrs = {}
-    
-    # State machine for parsing attributes
-    # States: KEY, EXPECT_COLON, VALUE
-    
     idx = 0
     n = len(body_str)
     
     while idx < n:
-        # Skip whitespace
-        while idx < n and body_str[idx].isspace():
+        # Skip whitespace and optional commas
+        while idx < n and (body_str[idx].isspace() or body_str[idx] == ','):
             idx += 1
         
         if idx >= n: break
@@ -44,18 +41,27 @@ def parse_attr_body(body_str):
         
         key = body_str[key_start:idx]
         if not key:
-            raise ValueError(f"Expected key at index {key_start}")
+            raise StruxSyntaxError(f"Expected key at index {key_start}", line=line_no, col=key_start + 1, source_line=source_line)
             
+        # Skip whitespace before colon
+        while idx < n and body_str[idx].isspace():
+            idx += 1
+
         # Expect Colon
         if idx >= n or body_str[idx] != ':':
-             raise ValueError(f"Expected ':' after key '{key}' at index {idx}")
+             raise StruxSyntaxError(f"Expected ':' after key '{key}' at index {idx}", line=line_no, col=idx + 1, source_line=source_line)
         idx += 1 # Skip colon
         
+        # Skip whitespace after colon
+        while idx < n and body_str[idx].isspace():
+            idx += 1
+
         # Parse Value
         if idx >= n:
-             raise ValueError(f"Expected value for key '{key}' at index {idx}")
+             raise StruxSyntaxError(f"Expected value for key '{key}' at index {idx}", line=line_no, col=idx + 1, source_line=source_line)
              
-        if body_str[idx] == '"':
+        quote_char = body_str[idx]
+        if quote_char in ('"', "'"):
             # Quoted value
             val_start = idx + 1
             idx += 1
@@ -67,45 +73,69 @@ def parse_attr_body(body_str):
                          val_parts.append(body_str[idx+1])
                          idx += 2
                     else:
-                        raise ValueError("Unfinished escape sequence")
-                elif char == '"':
+                        raise StruxSyntaxError("Unfinished escape sequence", line=line_no, col=idx + 1, source_line=source_line)
+                elif char == quote_char:
                     break
                 else:
                     val_parts.append(char)
                     idx += 1
             else:
-                 raise ValueError(f"Unclosed quote for key '{key}'")
+                 raise StruxSyntaxError(f"Unclosed quote for key '{key}'", line=line_no, col=val_start, source_line=source_line)
             
             value = "".join(val_parts)
             idx += 1 # Skip closing quote
             
         else:
-            # Unquoted value
+            # Unquoted value terminates at whitespace or comma
             val_start = idx
-            while idx < n and not body_str[idx].isspace():
+            while idx < n and not body_str[idx].isspace() and body_str[idx] != ',':
                 idx += 1
             value = body_str[val_start:idx]
             
+        # Optional comma following value
+        if idx < n and body_str[idx] == ',':
+            idx += 1
+
         attrs[key] = value
 
     return attrs
 
-def parse_attrs(text):
+def parse_attrs(text, line_no=None, source_line=None):
     if not text: return {}
     m = RX_ATTRS_BLOCK.search(text)
     if not m: return {}
     try:
-        return parse_attr_body(m.group("body"))
+        return parse_attr_body(m.group("body"), line_no=line_no, source_line=source_line)
+    except StruxSyntaxError:
+        raise
     except ValueError as e:
-        # If parsing fails, we could treat it as raw text or raise. 
-        # Strict mode -> raise
-        raise ValueError(f"Available attributes syntax error: {e}")
+        raise StruxSyntaxError(f"Available attributes syntax error: {e}", line=line_no, source_line=source_line)
+
+def parse_tool_args(args_str):
+    if not args_str:
+        return {}
+    args_str = args_str.strip()
+    if not args_str:
+        return {}
+    if args_str.startswith('{') and args_str.endswith('}'):
+        try:
+            return json.loads(args_str)
+        except Exception:
+            pass
+        try:
+            return parse_attr_body(args_str[1:-1])
+        except Exception:
+            pass
+    return {}
 
 def substitute_vars(text, context):
     if not context or not text: return text
     def replace(match):
         key = match.group('key')
-        return context.get(key, match.group(0)) # Return original if not found
+        val = context.get(key, match.group(0))
+        if isinstance(val, str) and '\n' in val:
+            val = val.replace('\r', '').replace('\n', ' ')
+        return val
     return RX_VAR.sub(replace, text)
 
 
@@ -117,10 +147,7 @@ def parse_inline(text):
     length = len(text)
     
     while cursor < length:
-        # Check for block math ($$) or inline math ($) along with other tokens
-        # Note: We must check for $$ first in the regex or logic, but regex 'Or' matches first that satisfies left-to-right?
-        # Actually standard re.search with alternatives tries them in order. So put \$\$ before \$.
-        m = re.search(r'(`|\*|_|!\[|\[|\\|\$\$|\$)', text[cursor:])
+        m = re.search(r'(`|\*\*|\*|_|!\[|\[|\\|\$\$|\$)', text[cursor:])
         
         if not m:
             rem = text[cursor:]
@@ -152,7 +179,21 @@ def parse_inline(text):
             else:
                 nodes.append('`')
                 cursor += 1
-                
+
+        elif token == '**':
+            found_end = False
+            for i in range(cursor + 2, length - 1):
+                if text[i:i+2] == '**' and text[i-1] != '\\':
+                    inner_text = text[cursor+2:i]
+                    inner_nodes = parse_inline(inner_text)
+                    nodes.append({'kind': 'bold', 'content': inner_nodes})
+                    cursor = i + 2
+                    found_end = True
+                    break
+            if not found_end:
+                 nodes.append('**')
+                 cursor += 2
+                 
         elif token == '*':
             found_end = False
             for i in range(cursor + 1, length):
@@ -218,7 +259,7 @@ def parse_inline(text):
                         link_text_end = curr
                         break
                     curr += 1
-            except:
+            except Exception:
                 pass
 
             if link_text_end != -1:
@@ -236,12 +277,9 @@ def parse_inline(text):
 
         elif token == '$$':
             found_end = False
-            # Find next $$
             end_search_start = cursor + 2
-            # Simple linear scan for unescaped $$
-            # We can use text.find or a loop
             i = end_search_start
-            while i < length - 1: # need at least 2 chars for $$
+            while i < length - 1:
                 if text[i:i+2] == '$$' and text[i-1] != '\\':
                      math_content = text[end_search_start:i]
                      nodes.append({'kind': 'math', 'text': math_content, 'display': True})
@@ -251,19 +289,26 @@ def parse_inline(text):
                 i += 1
             
             if not found_end:
-                 # treat as literal $$
                  nodes.append('$$')
                  cursor += 2
 
         elif token == '$':
+            is_currency = False
+            if cursor + 1 < length and (text[cursor+1].isdigit() or text[cursor+1].isspace()):
+                is_currency = True
+
             found_end = False
-            for i in range(cursor + 1, length):
-                if text[i] == '$' and text[i-1] != '\\':
-                    math_content = text[cursor+1:i]
-                    nodes.append({'kind': 'math', 'text': math_content, 'display': False})
-                    cursor = i + 1
-                    found_end = True
-                    break
+            if not is_currency:
+                for i in range(cursor + 1, length):
+                    if text[i] == '$' and text[i-1] != '\\':
+                        if text[i-1] != ' ':
+                            math_content = text[cursor+1:i]
+                            nodes.append({'kind': 'math', 'text': math_content, 'display': False})
+                            cursor = i + 1
+                            found_end = True
+                            break
+                        else:
+                            break
             if not found_end:
                  nodes.append('$')
                  cursor += 1
@@ -281,7 +326,13 @@ def parse_inline(text):
 
     return final_nodes
 
-def _parse_lines(lines, context=None, base_path="."):
+def _parse_lines(lines, context=None, base_path=".", visited_paths=None, depth=0):
+    MAX_IMPORT_DEPTH = 10
+    if depth > MAX_IMPORT_DEPTH:
+        raise StruxSyntaxError(f"Maximum import depth ({MAX_IMPORT_DEPTH}) exceeded. Possible circular import.")
+    if visited_paths is None:
+        visited_paths = set()
+
     blocks = []
     state = 'NORMAL'
     current_block = None
@@ -289,41 +340,57 @@ def _parse_lines(lines, context=None, base_path="."):
     if context is None: context = {}
     
     for i, line in enumerate(lines):
-        # ... logic as before ...
+        line_no = i + 1
         clean_line = line.rstrip('\n\r')
+        if state != 'CODE':
+            clean_line = clean_line.rstrip()
         
         # Check for Def first
         m = RX_DEF.match(clean_line)
         if m:
             key = m.group('key')
             val = m.group('val').strip()
-            # Val might contain inline variables?
             val = substitute_vars(val, context)
             context[key] = val
             continue
 
-        # Check for Import
+        # Check for Import with security sandboxing
         m = RX_IMPORT.match(clean_line)
         if m:
             raw_path = m.group('path')
             rel_path = substitute_vars(raw_path, context)
-            abs_path = os.path.normpath(os.path.join(base_path, rel_path))
+            norm_base = os.path.abspath(base_path)
+            abs_path = os.path.abspath(os.path.join(norm_base, rel_path))
+            
+            try:
+                common = os.path.commonpath([abs_path, norm_base])
+                if common != norm_base:
+                    raise StruxSyntaxError(f"Security error: import path '{raw_path}' escapes sandbox base '{base_path}'", line=line_no, source_line=clean_line)
+            except ValueError:
+                raise StruxSyntaxError(f"Security error: import path '{raw_path}' escapes sandbox base '{base_path}'", line=line_no, source_line=clean_line)
+            
+            if abs_path in visited_paths:
+                raise StruxSyntaxError(f"Circular import detected: {abs_path}", line=line_no, source_line=clean_line)
             
             if not os.path.exists(abs_path):
-                 raise ValueError(f"Imported file not found: {abs_path}")
+                 raise StruxSyntaxError(f"Imported file not found: {abs_path}", line=line_no, source_line=clean_line)
+            
+            new_visited = set(visited_paths)
+            new_visited.add(abs_path)
             
             with open(abs_path, 'r', encoding='utf-8') as f:
                 imported_text = f.read()
                 
             imported_base = os.path.dirname(abs_path)
-            imported_blocks = _parse_lines(imported_text.split('\n'), context, imported_base)
+            imported_blocks = _parse_lines(imported_text.split('\n'), context, imported_base, new_visited, depth + 1)
             blocks.extend(imported_blocks)
             continue
             
         clean_line = substitute_vars(clean_line, context)
         
         if state == 'CODE':
-            if RX_CODE_END.match(clean_line):
+            closing_fence = current_block.get('fence', '```')
+            if clean_line.strip() == closing_fence:
                 blocks.append(current_block)
                 state = 'NORMAL'; current_block = None
             else:
@@ -343,47 +410,94 @@ def _parse_lines(lines, context=None, base_path="."):
         # Meta
         m = RX_META.match(clean_line)
         if m:
-            blocks.append({'kind': 'meta', 'content': m.group('val').strip(), 'attributes': {'key': m.group('key')}})
+            blocks.append({
+                'kind': 'meta',
+                'content': m.group('val').strip(),
+                'attributes': {'key': m.group('key')},
+                'loc': {'line': line_no}
+            })
             continue
 
         # Code Block Start
         m = RX_CODE_START.match(clean_line)
         if m:
             state = 'CODE'
-            current_block = {'kind': 'code', 'language': m.group('lang'), 'content': '', 'attributes': {}}
+            fence = m.group('fence')
+            lang = m.group('lang') or 'text'
+            current_block = {
+                'kind': 'code',
+                'fence': fence,
+                'language': lang,
+                'content': '',
+                'attributes': {},
+                'loc': {'line': line_no}
+            }
             continue
             
         # Tool Block Start
         m = RX_TOOL_START.match(clean_line)
         if m:
             state = 'TOOL'
-            current_block = {'kind': 'tool', 'name': m.group('name'), 'args': m.group('args'), 'content': '', 'attributes': {}}
+            raw_args = (m.group('args') or '').strip()
+            parsed_args = parse_tool_args(raw_args)
+            current_block = {
+                'kind': 'tool',
+                'name': m.group('name'),
+                'args': raw_args,
+                'parsed_args': parsed_args,
+                'content': '',
+                'attributes': {},
+                'loc': {'line': line_no}
+            }
             continue
 
-        # Header
+        # Header (Supports # through ######)
         m = RX_HEADER.match(clean_line)
         if m:
+            level = len(m.group('level'))
             content = parse_inline(m.group('content').strip())
-            blocks.append({'kind': 'header', 'content': content, 'attributes': parse_attrs(m.group('attrs'))})
+            attrs = parse_attrs(m.group('attrs'), line_no=line_no, source_line=clean_line)
+            blocks.append({
+                'kind': 'header',
+                'level': level,
+                'content': content,
+                'attributes': attrs,
+                'loc': {'line': line_no}
+            })
             continue
 
-        # List
+        # List (Supports -, *, +, 1. and indented lists)
         m = RX_LIST.match(clean_line)
         if m:
             content = parse_inline(m.group('content').strip())
-            blocks.append({'kind': 'list_item', 'content': content, 'attributes': parse_attrs(m.group('attrs'))})
+            attrs = parse_attrs(m.group('attrs'), line_no=line_no, source_line=clean_line)
+            blocks.append({
+                'kind': 'list_item',
+                'content': content,
+                'attributes': attrs,
+                'loc': {'line': line_no}
+            })
             continue
 
         # Quote
         m = RX_QUOTE.match(clean_line)
         if m:
             content = parse_inline(m.group('content').strip())
-            blocks.append({'kind': 'quote', 'content': content, 'attributes': parse_attrs(m.group('attrs'))})
+            attrs = parse_attrs(m.group('attrs'), line_no=line_no, source_line=clean_line)
+            blocks.append({
+                'kind': 'quote',
+                'content': content,
+                'attributes': attrs,
+                'loc': {'line': line_no}
+            })
             continue
             
         # Table
         m_table = RX_TABLE.match(clean_line)
         if m_table:
+            if RX_TABLE_SEPARATOR.match(clean_line):
+                continue
+
             raw_content = m_table.group("content")
             
             cells = []
@@ -407,17 +521,24 @@ def _parse_lines(lines, context=None, base_path="."):
                     cidx += 1
             cells.append("".join(curr_cell).strip())
             
-            # TODO: Table cells act like inline text? For now keep strings or parse? 
-            # Plan didn't specify table update, but schema says "array of array of string". 
-            # Wait, schemas says : "content": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
-            # So table cells are still strings. I should NOT parse inline for table cells unless I change schema.
-            # I'll keep table cells as strings for now to match schema.
-            
+            row_attrs = parse_attrs(m_table.group("attrs"), line_no=line_no, source_line=clean_line)
             if blocks and blocks[-1]['kind'] == 'table':
                 blocks[-1]['content'].append(cells)
+                if 'row_attributes' not in blocks[-1]:
+                    blocks[-1]['row_attributes'] = [blocks[-1].get('attributes', {})]
+                blocks[-1]['row_attributes'].append(row_attrs)
+                if 'row_lines' in blocks[-1]:
+                    blocks[-1]['row_lines'].append(line_no)
             else:
-                attrs = parse_attrs(m_table.group("attrs"))
-                blocks.append({'kind': 'table', 'content': [cells], 'attributes': attrs})
+                attrs = parse_attrs(m_table.group("attrs"), line_no=line_no, source_line=clean_line)
+                blocks.append({
+                    'kind': 'table',
+                    'content': [cells],
+                    'attributes': attrs,
+                    'row_attributes': [row_attrs],
+                    'loc': {'line': line_no},
+                    'row_lines': [line_no]
+                })
             continue
 
         # Paragraph (Default)
@@ -426,7 +547,7 @@ def _parse_lines(lines, context=None, base_path="."):
         attrs = {}
         if m_attrs:
             try:
-                potential_attrs = parse_attr_body(m_attrs.group("body"))
+                potential_attrs = parse_attr_body(m_attrs.group("body"), line_no=line_no, source_line=clean_line)
                 content_str = clean_line[:m_attrs.start()]
                 attrs = potential_attrs
             except ValueError:
@@ -434,10 +555,15 @@ def _parse_lines(lines, context=None, base_path="."):
         
         if content_str.strip():
             content = parse_inline(content_str.strip())
-            blocks.append({'kind': 'paragraph', 'content': content, 'attributes': attrs})
+            blocks.append({
+                'kind': 'paragraph',
+                'content': content,
+                'attributes': attrs,
+                'loc': {'line': line_no}
+            })
 
     if state != 'NORMAL':
-        raise ValueError(f"Unexpected end of file in {state} state")
+        raise StruxSyntaxError(f"Unexpected end of file in {state} state")
         
     return blocks
 
