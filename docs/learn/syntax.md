@@ -1,123 +1,139 @@
 # Core Syntax Reference
 
-This guide provides a comprehensive reference for the Strux language syntax. Strux is designed to be a strict subset of Markdown's visual style, but with enhanced machine-readability constraints.
+This guide provides a comprehensive reference for the Strux language syntax. Strux is designed to provide the natural reading and writing feel of Markdown while enforcing strict, deterministic machine-parsability and typed metadata.
+
+---
 
 ## General Rules
 
-1.  **Strict Line Orientation**: Every block element must be on its own line.
-2.  **One Block Per Line**: You cannot mix headers and lists on the same line (obviously), but specific to Strux, you cannot lookahead or lookbehind. The parser determines the block type solely from the start of the line.
-3.  **No Nesting**: Strux does not support nested lists or complex HTML nesting. Keep your document flat and structured.
-4.  **Whitespace**: Empty lines are ignored.
+1. **Strict Line Orientation**: Every block element is determined by the start of its line.
+2. **One Block Per Line**: No complex lookahead or lookbehind is needed.
+3. **Flat Hierarchy**: Keep document blocks flat and structured; attributes supply semantic metadata.
+4. **Whitespace Resilient**: Empty lines are ignored; trailing spaces are automatically trimmed.
+
+---
 
 ## Block Types
 
 ### 1. Headers
-Headers use the `#` symbol. They must be followed by a space.
+Headers use `#` through `######` followed by a space. The parser records `level` (1 to 6) in the AST.
 
 ```strux
 # Document Title {id:main}
-## Section Title
+## Section Title {category:"summary"}
 ### Subsection {class:muted}
 ```
 
-*   **Kind**: `header`
-*   **Attributes**: Supported
+* **Kind**: `header`
+* **AST Properties**: `content` (inline array), `level` (1-6), `attributes` (dict), `loc` (line info).
 
 ### 2. Lists
-Unordered lists use the `-` symbol. Ordered lists are not implicitly supported by the syntax (you can use number literals in text, but the parser treats `-` as the list marker).
+Lists support unordered bullets (`-`, `*`, `+`) as well as numbered markers (`1.`). Indentation is supported.
 
 ```strux
 - Item one
-- Item two {checked:true}
-- Item three {priority:high}
+  - Sub-item with indentation
+* Asterisk bullet
++ Plus bullet
+1. Numbered item {checked:true}
 ```
 
-*   **Kind**: `list_item`
-*   **Attributes**: Supported
+* **Kind**: `list_item`
+* **Attributes**: Supported trailing the line.
 
 ### 3. Quotes
 Blockquotes use the `>` symbol.
 
 ```strux
-> This is a quote. {source:"Hamlet"}
-> To be or not to be.
+> "The green transition is an industrial revolution." {source:"Economist A" cite:7}
 ```
 
-*   **Kind**: `quote`
-*   **Attributes**: Supported
+* **Kind**: `quote`
+* **Attributes**: Supported.
 
 ### 4. Code Blocks
-Code blocks are fenced with triple backticks ` ``` `. You **must** specify a language identifier.
-
-    ```python
-    def hello():
-        print("Hello World")
-    ```
-
-*   **Kind**: `code`
-*   **Attributes**: Not supported on the fence line itself (planned for v1.1).
-
-### 5. Tables
-Tables use the pipe `|` character. Unlike Markdown, **row alignment lines (e.g. `|---|`) are NOT used**. Every line starting with `|` is a data row. Use attributes to designate a header row if needed.
+Code blocks are fenced with 3 or more backticks (```` ``` ````) or tildes (`~~~`). An optional language identifier can be placed immediately after the fence or separated by a space. Nested code blocks can be enclosed with 4-backtick fences.
 
 ```strux
-| Name | Role | {type:header}
-| Alice | Admin |
-| Bob | User |
+```python
+def hello():
+    print("Hello World")
+```
 ```
 
-Escaping pipes within cells is done with `\|`.
+Nested code example:
+````strux
+````markdown
+```python
+def inner(): pass
+```
+````
+````
 
-*   **Kind**: `table`
-*   **Attributes**: Supported (applied to the row). If multiple consecutive table rows exist, they are grouped into a single table block.
+* **Kind**: `code`
+* **AST Properties**: `language`, `content`, `loc`.
+
+### 5. Tables
+Tables use the pipe `|` character. Escaping pipes within cells is done with `\|`.
+Standard markdown alignment lines (e.g. `| :--- | :--- |`) are automatically detected and filtered out. Every other pipe-delimited line is treated as a data row. Attributes trailing any row are attached as row-level metadata.
+
+```strux
+| Metric | 2024A | 2025E | {id:valuation_table}
+| P/E    | 65x   | 45x   | {source:"Bloomberg"}
+| EPS    | $1.20 | $2.45 | {confidence:0.9}
+```
+
+* **Kind**: `table`
+* **AST Properties**: `content` (list of rows), `row_attributes` (list of row metadata dicts), `attributes` (table-level metadata).
 
 ### 6. Paragraphs
-Any line that does not match another block type is a paragraph.
+Any line that does not match another block type is treated as a paragraph.
 
 ```strux
 This is a standard paragraph of text.
-Attributes can be added at the end. {lang:en}
+Attributes can be attached at the end. {lang:en cite:1}
 ```
 
-*   **Kind**: `paragraph`
-*   **Attributes**: Supported
+* **Kind**: `paragraph`
 
 ### 7. Tool Calls
-Tool calls are native multi-line blocks used for agentic workflows.
+Tool calls are native multi-line blocks used for agentic actions. Arguments are automatically parsed into structured dictionaries.
 
 ```strux
-@tool query_database {sql:"SELECT * FROM users WHERE active=1" db:"prod_replica"}
-Fetched 1420 active users.
-Execution time: 45ms
+@tool get_competitor_analysis {ticker:"AMD" metrics:["revenue", "margin"]}
+Analyzing AMD Q3 results for comparative benchmarking...
 @endtool
 ```
 
-*   **Kind**: `tool`
-*   **Attributes**: The `{args}` in `@tool name {args}` are parsed as tool arguments, not standard attributes.
+* **Kind**: `tool`
+* **AST Properties**: `name`, `args` (raw string), `parsed_args` (structured dict), `content` (body).
+
+---
 
 ## Attributes
 
-Attributes are the powerhouse of Strux. They allow you to attach structured metadata to any block.
+Attributes attach typed semantic metadata to any block or table row.
 
-**Syntax**: `{key:value key2:"quoted value"}` at the very end of the line.
+**Syntax**: `{key:value key2:"quoted value" key3:'single' key4:123}`
 
-### Rules:
-*   **Keys**: Alphanumeric `[a-zA-Z0-9_]+`.
-*   **Values**:
-    *   **Unquoted**: Alphanumeric + symbols `_:./-`. Example: `{id:123 version:1.0 status:active}`.
-    *   **Quoted**: Double quotes required for strings with spaces or special characters. Escaping `\"` is supported. Example: `{msg:"Hello \"World\""}`.
-*   **Placement**: Must be the *last* content on the line.
+### Syntax Rules:
+* **Keys**: Alphanumeric `[a-zA-Z0-9_]+`.
+* **Colons**: Whitespace after the colon is allowed: `{key: "value"}` and `{key:"value"}` are both valid.
+* **Separators**: Attributes can be separated by spaces or commas: `{cite: 1, conf: 0.95}`.
+* **Values**:
+  * **Unquoted**: Alphanumeric and symbols `_:./-`. Example: `{id:123 version:1.0 status:active}`.
+  * **Quoted**: Double quotes (`"..."`) or single quotes (`'...'`). Escaping (`\"`, `\'`) is supported.
+* **Placement**: Placed at the end of the line. Trailing line whitespace is safely ignored.
 
-### Examples:
+---
 
-```strux
-# Analysis {conf:0.98 source:internal}
-The market is bullish. {cite:1 sentiment:positive}
-```
+## Inline Typography
 
-## Escaping
-
-To use special characters literally, you may need to escape them:
-*   In table cells, escape `|` as `\|`.
-*   In quoted attribute values, escape `"` as `\"`.
-*   In text, `\` is generally preserved unless involved in the above.
+Inline text supports standard formatting:
+* **Bold**: `*bold*` or `**bold**`
+* **Italic**: `_italic_`
+* **Code**: `` `code` ``
+* **Inline Math**: `$E=mc^2$` (Dollar signs followed by numerals such as `$35.1B` or `$1.20` are preserved as literal currency)
+* **Block Math**: `$$ \sum_{i=1}^n x_i $$`
+* **Links**: `[Title](https://example.com)`
+* **Images**: `![Alt](image.png)`

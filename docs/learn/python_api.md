@@ -1,92 +1,90 @@
 # Python API Reference
 
-The `strux` Python package provides a simple interface for parsing Strux documents.
+The `strux` Python package provides a comprehensive interface for parsing, validating, serializing, streaming, and bridging Strux documents.
 
-## Installation
-
-```bash
-pip install strux
-```
-
-(Note: Ensure you are in the directory containing the `strux` package or have it installed in your environment).
+---
 
 ## Core Functions
 
-### `strux.parse(text, base_path=".")`
+### `strux.parse(text: str, base_path: str = ".") -> dict`
+Parses Strux source text into a structured AST.
+* **Arguments**:
+  * `text`: The raw Strux string.
+  * `base_path`: Directory used to resolve relative `@import` paths with sandbox enforcement.
+* **Returns**: An AST dictionary containing `"version": "1.0"` and `"blocks": [...]`. Each block includes `"kind"`, `"content"`, `"attributes"`, and `"loc": {"line": N}`.
+* **Raises**: `StruxSyntaxError` with visual caret context on syntax failure.
 
-Parses a string of Strux text into a structured document object.
+### `strux.validate(ast: dict) -> bool`
+Validates semantic constraints across the document AST:
+* Unique `@meta` keys.
+* Rectangular tables.
+* Code blocks require languages; tool blocks require names.
+* Mandatory `cite` or `url` for `type: fact`.
+* Mandatory numeric `conf` (0.0–1.0) for `type: stat` (rejects booleans).
+* Deep inspection of table `row_attributes`.
+* **Raises**: `StruxValidationError` detailing the exact offending block and line.
 
-**Arguments:**
-*   `text` (str): The Strux source text to parse.
-*   `base_path` (str, optional): The base path used for resolving relative `@import` paths. Defaults to the current working directory `"."`.
+---
 
-**Returns:**
-*   `dict`: A dictionary representing the parsed document.
-    *   `version` (str): parser version.
-    *   `blocks` (list): A list of block dictionaries.
+## Presentation Transpilers
 
-**Raises:**
-*   `ValueError`: If syntax errors are encountered (e.g. unclosed quotes, invalid attributes).
+### `strux.ast_to_html(ast: dict) -> str`
+Transpiles a Strux AST into clean, semantic HTML5. Automatically renders citations as badge tags (`<sup class="strux-cite" data-cite="1">[1]</sup>`) and confidence scores as percent tags.
 
-## Data Model
+### `strux.ast_to_markdown(ast: dict) -> str`
+Transpiles a Strux AST into standard GitHub-Flavored CommonMark, generating table alignment rows (`|---|---|`) for universal compatibility.
 
-The returned `blocks` list contains dictionaries representing each parsed element.
+### `strux.ast_to_strux(ast: dict) -> str`
+Serializes an AST back into canonical Strux format with guaranteed roundtrip fidelity and lossless attribute retention.
 
-### Block Structure
+---
 
-Every block has at least:
-*   `kind` (str): The type of block.
-*   `attributes` (dict): Key-value pairs of attributes.
+## Enterprise Pydantic Bridge
 
-Specific block kinds have additional fields:
-
-#### `header`
-*   `content` (str): The header text.
-
-#### `paragraph`
-*   `content` (str): The paragraph text.
-
-#### `list_item`
-*   `content` (str): The item text.
-
-#### `quote`
-*   `content` (str): The quote text.
-
-#### `code`
-*   `language` (str): The language identifier.
-*   `content` (str): The code content (multi-line).
-
-#### `tool`
-*   `name` (str): Tool name.
-*   `args` (str): Tool arguments.
-*   `content` (str): Tool body/output.
-
-#### `table`
-*   `content` (list of list of strings): Rows and cells. `[['Row1Cell1', 'Row1Cell2'], ['Row2Cell1', 'Row2Cell2']]`.
-
-#### `meta`
-*   `content` (str): The value of the metadata.
-*   `attributes`: Contains `{'key': 'meta_key'}`.
-
-### Example
+### `strux.to_pydantic(doc: Union[str, dict], model_cls: Type[T]) -> T`
+Extracts document structure, headers, paragraphs, lists, and citations into a typed Pydantic instance:
 
 ```python
+from pydantic import BaseModel
+from typing import List
 import strux
 
-source = """
-# Equity Research: NVDA {rating:"Buy"}
-- Revenue Growth: +12% {period:"Q3" type:stat}
-"""
+class MarketReport(BaseModel):
+    title: str
+    summary: str
+    items: List[str]
+    citations: List[int]
 
-doc = strux.parse(source)
-
-for block in doc['blocks']:
-    if block['kind'] == 'header':
-        print(f"Report for: {block['content']}")
-        print(f"Rating: {block['attributes'].get('rating')}")
-    
-    if block['kind'] == 'list_item':
-        attrs = block['attributes']
-        if attrs.get('type') == 'stat':
-             print(f"Stat: {block['content']} ({attrs.get('period')})")
+report = strux.to_pydantic(strux_text, MarketReport)
 ```
+
+### `strux.from_pydantic(instance: BaseModel) -> str`
+Serializes a Pydantic model instance into an idiomatic Strux document.
+
+---
+
+## Streaming Engine
+
+### `strux.StreamParser(base_path=".", max_depth=10)`
+A line-oriented and event-driven streaming parser:
+
+* `feed(chunk: str) -> List[dict]`: Feed text chunks and receive completed blocks.
+* `feed_events(chunk: str) -> Generator[StreamEvent, None, None]`: Progressive event streaming:
+  * `StreamEventType.BLOCK_START`: Emitted when entering a code block, tool call, or table.
+  * `StreamEventType.DELTA`: Emitted with partial token strings as they stream in.
+  * `StreamEventType.BLOCK_END`: Emitted when a block finishes parsing.
+* `close() -> List[dict]`: Flushes remaining buffers and returns final blocks.
+
+---
+
+## Grammar-Constrained Decoding
+
+### `strux.get_strux_gbnf() -> str`
+Returns the complete GBNF (GGML BNF) grammar specification for Strux. Pass this directly to **llama.cpp**, **vLLM**, or **Outlines** to constrain the model's logits during generation.
+
+---
+
+## Token Economics & Benchmarking
+
+### `strux.benchmark_content(strux_text: str) -> dict`
+Compares token counts between Strux, Pretty JSON, and Compact JSON. Returns token counts and percentage savings.
