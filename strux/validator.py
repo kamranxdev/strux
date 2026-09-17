@@ -1,4 +1,17 @@
+from typing import NamedTuple, List, Optional, Any, Dict
 from .errors import StruxValidationError
+
+class LintIssue(NamedTuple):
+    severity: str  # 'error', 'warning', 'info'
+    rule: str
+    message: str
+    line: Optional[int] = 1
+    col: Optional[int] = 1
+
+    @property
+    def code(self) -> str:
+        return self.rule
+
 
 def _validate_attr_constraints(attrs, location_desc, line_no=None):
     """Helper to validate citation and confidence constraints on an attribute dict."""
@@ -39,7 +52,7 @@ def _validate_attr_constraints(attrs, location_desc, line_no=None):
             raise StruxValidationError(f"{location_desc} has invalid confidence: {val}. Must be 0.0-1.0.", line=line_no)
 
 
-def validate(ast):
+def validate(ast, check_hierarchy=False):
     """
     Validates the AST against strict Strux constraints.
     Returns True if valid, raises StruxValidationError if invalid.
@@ -49,6 +62,7 @@ def validate(ast):
 
     meta_keys = set()
     blocks = ast.get('blocks', [])
+    last_heading_level = 0
 
     for i, block in enumerate(blocks):
         kind = block.get('kind')
@@ -62,6 +76,13 @@ def validate(ast):
             if key in meta_keys:
                 raise StruxValidationError(f"Duplicate meta key '{key}' found at block {i}.", line=line_no)
             meta_keys.add(key)
+
+        # Check Heading Hierarchy
+        if kind == 'header':
+            level = block.get('level', 1)
+            if check_hierarchy and last_heading_level > 0 and level > last_heading_level + 1:
+                raise StruxValidationError(f"Heading level skipped: jumped from H{last_heading_level} to H{level} at block {i}.", line=line_no)
+            last_heading_level = level
 
         # Check Tool Arguments
         if kind == 'tool':
@@ -95,3 +116,105 @@ def validate(ast):
         _validate_attr_constraints(attrs, f"Block {i}", line_no=line_no)
 
     return True
+
+
+def lint_document(ast_or_text, base_path=".") -> List[LintIssue]:
+    """
+    Performs comprehensive static analysis and linting on a Strux document or AST.
+    Returns a list of LintIssue objects categorized by severity (error, warning, info).
+    """
+    from .parser import parse
+
+    issues: List[LintIssue] = []
+
+    if isinstance(ast_or_text, str):
+        try:
+            ast = parse(ast_or_text, base_path=base_path)
+        except Exception as e:
+            line = getattr(e, 'line', 1)
+            col = getattr(e, 'col', 1)
+            issues.append(LintIssue('error', 'E001', str(e), line=line, col=col))
+            return issues
+    elif isinstance(ast_or_text, dict):
+        ast = ast_or_text
+    else:
+        issues.append(LintIssue('error', 'E000', "Invalid input type for linter", 1, 1))
+        return issues
+
+    # 1. Semantic Validation
+    try:
+        validate(ast)
+    except StruxValidationError as ve:
+        issues.append(LintIssue('error', 'E002', str(ve.message), line=ve.line or 1, col=1))
+
+    blocks = ast.get('blocks', [])
+    last_heading_level = 0
+    all_citations = set()
+    defined_refs = set()
+
+    # Collect declared citation references from meta (e.g., ref_1, cite_1)
+    for b in blocks:
+        if b.get('kind') == 'meta':
+            k = b.get('attributes', {}).get('key', '')
+            if k.startswith(('ref_', 'cite_')):
+                ref_id = k.split('_', 1)[1]
+                defined_refs.add(ref_id)
+
+    for i, block in enumerate(blocks):
+        kind = block.get('kind')
+        attrs = block.get('attributes', {})
+        content = block.get('content')
+        line = block.get('loc', {}).get('line', 1)
+
+        # Check citation referential integrity
+        if 'cite' in attrs:
+            c_val = str(attrs['cite'])
+            all_citations.add((c_val, line))
+
+        # Check row citations in tables
+        if kind == 'table':
+            for ridx, r_attrs in enumerate(block.get('row_attributes', [])):
+                if 'cite' in r_attrs:
+                    r_line = block.get('row_lines', [])[ridx] if ridx < len(block.get('row_lines', [])) else line
+                    all_citations.add((str(r_attrs['cite']), r_line))
+
+        # Rule W001: Heading hierarchy skip
+        if kind == 'header':
+            level = block.get('level', 1)
+            if last_heading_level > 0 and level > last_heading_level + 1:
+                issues.append(LintIssue(
+                    'warning',
+                    'W001',
+                    f"Skipped heading level: jumped from H{last_heading_level} to H{level}",
+                    line=line,
+                    col=1
+                ))
+            last_heading_level = level
+
+        # Rule W002: Empty table
+        if kind == 'table':
+            rows = content or []
+            if len(rows) <= 1:
+                issues.append(LintIssue('warning', 'W002', "Table has no data rows", line=line, col=1))
+
+        # Rule W003: Missing image alt text
+        if isinstance(content, list):
+            for node in content:
+                if isinstance(node, dict) and node.get('kind') == 'image':
+                    if not node.get('text', '').strip():
+                        issues.append(LintIssue('warning', 'W003', "Image is missing alt text", line=line, col=1))
+
+        # Rule I001: Paragraph claim without citation
+        if kind == 'paragraph':
+            text_raw = "".join(node if isinstance(node, str) else node.get('text', '') for node in (content or []))
+            claim_phrases = ["it was proven", "studies show", "research shows", "research demonstrates", "evidence suggests"]
+            is_claim_phrase = any(phrase in text_raw.lower() for phrase in claim_phrases)
+            if (is_claim_phrase or attrs.get('type') in ('claim', 'assertion')) and 'cite' not in attrs:
+                issues.append(LintIssue('info', 'I001', "Factual or conclusive claim made without citation", line=line, col=1))
+
+    # Check unreferenced / dangling citations
+    for cite_id, cite_line in all_citations:
+        if cite_id not in defined_refs:
+            issues.append(LintIssue('warning', 'W004', f"Citation [{cite_id}] has no matching reference definition", line=cite_line, col=1))
+
+    return issues

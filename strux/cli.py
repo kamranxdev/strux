@@ -28,17 +28,18 @@ def main():
 
     # HTML Transpile Command
     html_parser = subparsers.add_parser("html", help="Transpile a Strux file to semantic HTML5")
-    html_parser.add_argument("file", help="Path to the Strux file")
+    html_parser.add_argument("file", help="Path to the Strux file (or '-' for stdin)")
     html_parser.add_argument("-o", "--output", help="Optional output HTML file path")
+    html_parser.add_argument("--standalone", action="store_true", help="Generate complete standalone HTML5 document")
 
     # Markdown Transpile Command
     md_parser = subparsers.add_parser("md", help="Transpile a Strux file to standard CommonMark")
-    md_parser.add_argument("file", help="Path to the Strux file")
+    md_parser.add_argument("file", help="Path to the Strux file (or '-' for stdin)")
     md_parser.add_argument("-o", "--output", help="Optional output Markdown file path")
 
     # Benchmark Command
     bench_parser = subparsers.add_parser("benchmark", help="Measure token savings vs JSON")
-    bench_parser.add_argument("file", help="Path to the Strux file")
+    bench_parser.add_argument("file", help="Path to the Strux file (or '-' for stdin)")
 
     # GBNF Command
     gbnf_parser = subparsers.add_parser("gbnf", help="Export GBNF grammar for llama.cpp / vLLM / Outlines")
@@ -46,7 +47,7 @@ def main():
 
     # Lint Command
     lint_parser = subparsers.add_parser("lint", help="Lint a Strux file against strict constraints")
-    lint_parser.add_argument("file", help="Path to the Strux file")
+    lint_parser.add_argument("file", help="Path to the Strux file (or '-' for stdin)")
 
     args = parser.parse_args()
 
@@ -57,7 +58,7 @@ def main():
     elif args.command == "fmt":
         run_fmt(args.file, args.write)
     elif args.command == "html":
-        run_html(args.file, args.output)
+        run_html(args.file, args.output, getattr(args, 'standalone', False))
     elif args.command == "md":
         run_md(args.file, args.output)
     elif args.command == "benchmark":
@@ -70,12 +71,17 @@ def main():
         parser.print_help()
         sys.exit(1)
 
+def _read_input(filepath):
+    if filepath == "-":
+        return sys.stdin.read(), "."
+    with open(filepath, 'r', encoding='utf-8') as f:
+        content = f.read()
+    base_path = os.path.dirname(os.path.abspath(filepath))
+    return content, base_path
+
 def run_parse(filepath, pretty):
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
-            content = f.read()
-            
-        base_path = os.path.dirname(os.path.abspath(filepath))
+        content, base_path = _read_input(filepath)
         ast = parse(content, base_path=base_path)
         
         if pretty:
@@ -89,10 +95,7 @@ def run_parse(filepath, pretty):
 
 def run_validate(filepath):
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
-            content = f.read()
-
-        base_path = os.path.dirname(os.path.abspath(filepath))
+        content, base_path = _read_input(filepath)
         ast = parse(content, base_path=base_path)
         
         validate(ast)
@@ -107,14 +110,14 @@ def run_validate(filepath):
 
 def run_fmt(filepath, in_place):
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
-            content = f.read()
-
-        base_path = os.path.dirname(os.path.abspath(filepath))
+        content, base_path = _read_input(filepath)
         ast = parse(content, base_path=base_path)
         formatted = ast_to_strux(ast)
 
         if in_place:
+            if filepath == "-":
+                print("Error: Cannot format stdin in-place", file=sys.stderr)
+                sys.exit(1)
             with open(filepath, 'w', encoding='utf-8') as f:
                 f.write(formatted + "\n")
             print(f"Formatted: {filepath}")
@@ -124,13 +127,12 @@ def run_fmt(filepath, in_place):
         print(f"Error formatting file: {e}", file=sys.stderr)
         sys.exit(1)
 
-def run_html(filepath, output_path):
+def run_html(filepath, output_path, standalone=False):
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
-            content = f.read()
-        base_path = os.path.dirname(os.path.abspath(filepath))
+        content, base_path = _read_input(filepath)
         ast = parse(content, base_path=base_path)
-        html_out = ast_to_html(ast)
+        doc_title = os.path.basename(filepath) if filepath != "-" else "Strux Document"
+        html_out = ast_to_html(ast, standalone=standalone, title=doc_title)
         if output_path:
             with open(output_path, 'w', encoding='utf-8') as f:
                 f.write(html_out + "\n")
@@ -143,9 +145,7 @@ def run_html(filepath, output_path):
 
 def run_md(filepath, output_path):
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
-            content = f.read()
-        base_path = os.path.dirname(os.path.abspath(filepath))
+        content, base_path = _read_input(filepath)
         ast = parse(content, base_path=base_path)
         md_out = ast_to_markdown(ast)
         if output_path:
@@ -160,8 +160,7 @@ def run_md(filepath, output_path):
 
 def run_benchmark(filepath):
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
-            content = f.read()
+        content, _ = _read_input(filepath)
         bench = benchmark_content(content)
         print(format_benchmark_table(bench))
     except Exception as e:
@@ -178,26 +177,26 @@ def run_gbnf(output_path):
         print(gbnf)
 
 def run_lint(filepath):
-    errors = []
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
-            lines = f.readlines()
+        from .validator import lint_document
+        content, base_path = _read_input(filepath)
+        issues = lint_document(content, base_path=base_path)
 
-        base_path = os.path.dirname(os.path.abspath(filepath))
-        ast = parse("".join(lines), base_path=base_path)
-        
-        try:
-            validate(ast)
-        except ValueError as ve:
-            errors.append(str(ve))
+        errors = [i for i in issues if i.severity == 'error']
+        warnings = [i for i in issues if i.severity == 'warning']
+        infos = [i for i in issues if i.severity == 'info']
+
+        if not issues:
+            print(f"Lint Clean: {filepath}")
+            return
+
+        print(f"Lint results for {filepath}: {len(errors)} error(s), {len(warnings)} warning(s), {len(infos)} info(s):", file=sys.stderr)
+        for issue in issues:
+            loc = f"{filepath}:{issue.line}:{issue.col}"
+            print(f"  {loc}: [{issue.severity.upper()}] ({issue.rule}) {issue.message}", file=sys.stderr)
 
         if errors:
-            print(f"Lint failed for {filepath} with {len(errors)} error(s):", file=sys.stderr)
-            for err in errors:
-                print(f"  - {err}", file=sys.stderr)
             sys.exit(1)
-        else:
-            print(f"Lint Clean: {filepath}")
     except Exception as e:
         print(f"Error linting file: {e}", file=sys.stderr)
         sys.exit(1)

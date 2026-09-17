@@ -8,6 +8,12 @@ def json_to_ast(json_str):
     return json.loads(json_str)
 
 def escape_value(val):
+    if isinstance(val, list):
+        return json.dumps(val)
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (int, float)):
+        return str(val)
     val = str(val)
     if ' ' in val or '"' in val:
         escaped = val.replace('"', '\\"')
@@ -81,7 +87,9 @@ def ast_to_strux(ast):
             lines.append(f"{hashes} {render_inline(content)}{format_attrs(attrs)}")
             
         elif kind == 'list_item':
-            lines.append(f"- {render_inline(content)}{format_attrs(attrs)}")
+            indent = " " * block.get('indent', 0)
+            marker = block.get('marker', '-')
+            lines.append(f"{indent}{marker} {render_inline(content)}{format_attrs(attrs)}")
             
         elif kind == 'quote':
             lines.append(f"> {render_inline(content)}{format_attrs(attrs)}")
@@ -91,9 +99,13 @@ def ast_to_strux(ast):
             
         elif kind == 'code':
             lang = block.get('language', 'text')
-            lines.append(f"``` {lang}")
+            fence = block.get('fence', '```')
+            if lang and lang != 'text':
+                lines.append(f"{fence}{lang}")
+            else:
+                lines.append(fence)
             lines.append(content)
-            lines.append("```")
+            lines.append(fence)
             
         elif kind == 'tool':
             name = block.get('name', 'UNKNOWN')
@@ -109,7 +121,7 @@ def ast_to_strux(ast):
             row_attrs_list = block.get('row_attributes', [])
             table_attrs = block.get('attributes', {})
             for i, row in enumerate(content):
-                safe_row = [c.replace("|", "\\|") for c in row]
+                safe_row = [f" {c.replace('|', r'\|').strip()} " for c in row]
                 row_str = "|" + "|".join(safe_row) + "|"
                 r_attrs = row_attrs_list[i] if i < len(row_attrs_list) else (table_attrs if i == 0 else {})
                 if r_attrs:
@@ -175,11 +187,14 @@ def _html_attr_badges(attrs):
             pass
     return " " + "".join(badges) if badges else ""
 
-def ast_to_html(ast):
-    """Transpile a Strux AST into clean, semantic HTML5."""
+def ast_to_html(ast, standalone=False, title="Strux Document"):
+    """Transpile a Strux AST into clean, semantic HTML5, with optional standalone mode."""
+    from .parser import parse_inline
+
     output = []
     blocks = ast.get('blocks', [])
     in_list = False
+    current_list_tag = "ul"
 
     for block in blocks:
         kind = block.get('kind')
@@ -187,9 +202,9 @@ def ast_to_html(ast):
         attrs = block.get('attributes', {})
         badges = _html_attr_badges(attrs)
 
-        # Close <ul> if exiting list
-        if in_list and kind != 'list_item':
-            output.append("</ul>")
+        # Handle list transitions
+        if in_list and (kind != 'list_item' or (block.get('ordered') and current_list_tag != 'ol') or (not block.get('ordered') and current_list_tag != 'ul')):
+            output.append(f"</{current_list_tag}>")
             in_list = False
 
         if kind == 'header':
@@ -201,9 +216,11 @@ def ast_to_html(ast):
             output.append(f'<p>{render_inline_html(content)}{badges}</p>')
 
         elif kind == 'list_item':
+            list_tag = "ol" if block.get('ordered') else "ul"
             if not in_list:
-                output.append("<ul>")
+                output.append(f"<{list_tag}>")
                 in_list = True
+                current_list_tag = list_tag
             output.append(f'  <li>{render_inline_html(content)}{badges}</li>')
 
         elif kind == 'quote':
@@ -222,23 +239,94 @@ def ast_to_html(ast):
 
         elif kind == 'table':
             rows = content if isinstance(content, list) else []
+            alignments = block.get('alignments', [])
             if rows:
                 output.append("<table>")
                 # First row as thead
                 output.append("  <thead>")
-                output.append("    <tr>" + "".join(f"<th>{html.escape(c)}</th>" for c in rows[0]) + "</tr>")
+                th_cells = []
+                for c_idx, c in enumerate(rows[0]):
+                    c_rendered = render_inline_html(parse_inline(c))
+                    if alignments and c_idx < len(alignments):
+                        align = alignments[c_idx]
+                        th_cells.append(f'<th style="text-align: {align};">{c_rendered}</th>')
+                    else:
+                        th_cells.append(f'<th>{c_rendered}</th>')
+                output.append("    <tr>" + "".join(th_cells) + "</tr>")
                 output.append("  </thead>")
                 if len(rows) > 1:
                     output.append("  <tbody>")
                     for r in rows[1:]:
-                        output.append("    <tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in r) + "</tr>")
+                        td_cells = []
+                        for c_idx, c in enumerate(r):
+                            c_rendered = render_inline_html(parse_inline(c))
+                            if alignments and c_idx < len(alignments):
+                                align = alignments[c_idx]
+                                td_cells.append(f'<td style="text-align: {align};">{c_rendered}</td>')
+                            else:
+                                td_cells.append(f'<td>{c_rendered}</td>')
+                        output.append("    <tr>" + "".join(td_cells) + "</tr>")
                     output.append("  </tbody>")
                 output.append("</table>")
 
     if in_list:
-        output.append("</ul>")
+        output.append(f"</{current_list_tag}>")
 
-    return "\n".join(output)
+    body_html = "\n".join(output)
+    if not standalone:
+        return body_html
+
+    # Standalone HTML5 Document
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{html.escape(title)}</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+  <style>
+    :root {{
+      --bg: #ffffff;
+      --text: #1a1a1a;
+      --border: #e1e4e8;
+      --code-bg: #f6f8fa;
+      --accent: #0969da;
+      --badge-bg: #eef3fb;
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root {{
+        --bg: #0d1117;
+        --text: #c9d1d9;
+        --border: #30363d;
+        --code-bg: #161b22;
+        --accent: #58a6ff;
+        --badge-bg: #1f293d;
+      }}
+    }}
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      color: var(--text);
+      background-color: var(--bg);
+      max-width: 860px;
+      margin: 40px auto;
+      padding: 0 20px;
+    }}
+    table {{ border-collapse: collapse; width: 100%; margin: 20px 0; }}
+    th, td {{ border: 1px solid var(--border); padding: 8px 12px; }}
+    th {{ background: var(--code-bg); }}
+    pre {{ background: var(--code-bg); padding: 16px; border-radius: 6px; overflow-x: auto; }}
+    blockquote {{ border-left: 4px solid var(--accent); margin: 0; padding-left: 16px; color: #6e7781; }}
+    .strux-cite {{ color: var(--accent); font-weight: 600; text-decoration: none; }}
+    .strux-conf {{ color: #2da44e; font-size: 0.85em; font-weight: 600; }}
+    .strux-tool {{ border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin: 16px 0; background: var(--code-bg); }}
+  </style>
+</head>
+<body>
+{body_html}
+</body>
+</html>"""
 
 
 def ast_to_markdown(ast):
@@ -263,7 +351,11 @@ def ast_to_markdown(ast):
             lines.append("")
 
         elif kind == 'list_item':
-            lines.append(f"- {render_inline(content)}{cite_str}")
+            if block.get('ordered'):
+                idx = block.get('index', 1)
+                lines.append(f"{idx}. {render_inline(content)}{cite_str}")
+            else:
+                lines.append(f"- {render_inline(content)}{cite_str}")
 
         elif kind == 'quote':
             lines.append(f"> {render_inline(content)}{cite_str}")
@@ -278,11 +370,24 @@ def ast_to_markdown(ast):
 
         elif kind == 'table':
             rows = content if isinstance(content, list) else []
+            alignments = block.get('alignments', [])
             if rows:
                 # Row 0
                 lines.append("| " + " | ".join(rows[0]) + " |")
-                # Standard Markdown separator
-                lines.append("| " + " | ".join("---" for _ in rows[0]) + " |")
+                # Separator with alignment indicators
+                sep_cells = []
+                for ci in range(len(rows[0])):
+                    if alignments and ci < len(alignments):
+                        al = alignments[ci]
+                        if al == 'center':
+                            sep_cells.append(":---:")
+                        elif al == 'right':
+                            sep_cells.append("---:")
+                        else:
+                            sep_cells.append(":---")
+                    else:
+                        sep_cells.append("---")
+                lines.append("| " + " | ".join(sep_cells) + " |")
                 for r in rows[1:]:
                     lines.append("| " + " | ".join(r) + " |")
                 lines.append("")

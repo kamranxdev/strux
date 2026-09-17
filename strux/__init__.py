@@ -1,8 +1,8 @@
 from .parser import parse
-from .validator import validate
+from .validator import validate, lint_document, LintIssue
 from .serializers import ast_to_strux, ast_to_json, json_to_ast, ast_to_html, ast_to_markdown
 from .stream_parser import StreamParser, StreamEvent, StreamEventType
-from .gbnf import get_strux_gbnf
+from .gbnf import get_strux_gbnf, pydantic_to_gbnf
 from .errors import StruxError, StruxSyntaxError, StruxValidationError
 from .benchmark import benchmark_content, count_tokens
 
@@ -14,6 +14,8 @@ except ImportError:
 __all__ = [
     'parse',
     'validate',
+    'lint_document',
+    'LintIssue',
     'ast_to_strux',
     'ast_to_json',
     'json_to_ast',
@@ -23,6 +25,7 @@ __all__ = [
     'StreamEvent',
     'StreamEventType',
     'get_strux_gbnf',
+    'pydantic_to_gbnf',
     'benchmark_content',
     'count_tokens',
     'StruxError',
