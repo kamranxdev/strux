@@ -8,16 +8,28 @@ from strux.errors import StruxSyntaxError
 def test_parse_attr_body_simple():
     text = "key:val a:1"
     attrs = parse_attr_body(text)
-    assert attrs == {'key': 'val', 'a': '1'}
+    assert attrs == {'key': 'val', 'a': 1}
 
 def test_parse_attr_body_whitespace_and_commas():
     # Space after colon
     assert parse_attr_body('key: "val"') == {'key': 'val'}
     # Space before and after colon
-    assert parse_attr_body('cite : 1') == {'cite': '1'}
+    assert parse_attr_body('cite : 1') == {'cite': 1}
     # Comma separation
     attrs = parse_attr_body('cite: 1, conf: 0.95, author: "Alice"')
-    assert attrs == {'cite': '1', 'conf': '0.95', 'author': 'Alice'}
+    assert attrs == {'cite': 1, 'conf': 0.95, 'author': 'Alice'}
+
+def test_parse_attr_body_arrays():
+    text = 'ticker:"AMD" metrics:["revenue", "margin"] nums:[1, 2, 3]'
+    attrs = parse_attr_body(text)
+    assert attrs['ticker'] == "AMD"
+    assert attrs['metrics'] == ["revenue", "margin"]
+    assert attrs['nums'] == [1, 2, 3]
+
+def test_parse_attr_body_booleans():
+    text = 'active:true draft:false'
+    attrs = parse_attr_body(text)
+    assert attrs == {'active': True, 'draft': False}
 
 def test_parse_attr_body_quoted_strings():
     text = 'title:"My Title" desc:"A description" single:\'Single Quoted\''
@@ -45,7 +57,7 @@ def test_parse_attr_body_syntax_errors():
 
 def test_parse_attrs_wrapper():
     text = " {a:1}"
-    assert parse_attrs(text) == {'a': '1'}
+    assert parse_attrs(text) == {'a': 1}
     assert parse_attrs("") == {}
     assert parse_attrs("invalid") == {}
 
@@ -164,7 +176,7 @@ def test_parse_quote():
     block = ast['blocks'][0]
     assert block['kind'] == 'quote'
     assert block['content'] == ['Some quote']
-    assert block['attributes'] == {'cite': '1'}
+    assert block['attributes'] == {'cite': 1}
 
 def test_parse_code_blocks():
     # 1. Standard markdown fence
@@ -197,8 +209,18 @@ def test_parse_tool_block():
     assert block['kind'] == 'tool'
     assert block['name'] == 'fetch_data'
     assert block['parsed_args']['id'] == 'abc'
-    assert block['parsed_args']['limit'] == '10'
+    assert block['parsed_args']['limit'] == 10
     assert block['content'] == 'query body'
+
+def test_parse_tool_cli_flags():
+    text = '@tool data_visualizer --type=bar --data="energy.json" --verbose\nGenerating chart\n@endtool'
+    ast = parse(text)
+    block = ast['blocks'][0]
+    assert block['kind'] == 'tool'
+    assert block['name'] == 'data_visualizer'
+    assert block['parsed_args']['type'] == 'bar'
+    assert block['parsed_args']['data'] == 'energy.json'
+    assert block['parsed_args']['verbose'] is True
 
 def test_parse_table():
     text = """| A | B | {id:t1}
@@ -209,7 +231,7 @@ def test_parse_table():
     assert block['content'] == [['A', 'B'], ['1', '2']]
     assert block['attributes'] == {'id': 't1'}
     assert block['row_attributes'][0] == {'id': 't1'}
-    assert block['row_attributes'][1] == {'row': '1'}
+    assert block['row_attributes'][1] == {'row': 1}
 
 def test_parse_table_escaped():
     text = "| A | B\\|C |"
@@ -218,12 +240,29 @@ def test_parse_table_escaped():
 
 def test_parse_table_markdown_separator_filtering():
     text = """| Col 1 | Col 2 |
-| :--- | :--- |
+| :--- | ---: |
 | Val 1 | Val 2 |"""
     ast = parse(text)
     assert len(ast['blocks'][0]['content']) == 2
     assert ast['blocks'][0]['content'][0] == ['Col 1', 'Col 2']
     assert ast['blocks'][0]['content'][1] == ['Val 1', 'Val 2']
+    assert ast['blocks'][0].get('alignments') == ['left', 'right']
+
+def test_parse_list_hierarchy():
+    text = """- Bullet item
+  - Indented item
+1. First numbered
+2. Second numbered"""
+    ast = parse(text)
+    b0 = ast['blocks'][0]
+    b1 = ast['blocks'][1]
+    b2 = ast['blocks'][2]
+    b3 = ast['blocks'][3]
+
+    assert b0['ordered'] is False and b0['indent'] == 0
+    assert b1['ordered'] is False and b1['indent'] == 2
+    assert b2['ordered'] is True and b2['index'] == 1
+    assert b3['ordered'] is True and b3['index'] == 2
 
 def test_parse_paragraph_and_trailing_whitespace():
     text = "Important claim {type:fact cite:10}   \t"
@@ -231,7 +270,7 @@ def test_parse_paragraph_and_trailing_whitespace():
     block = ast['blocks'][0]
     assert block['kind'] == 'paragraph'
     assert block['content'] == ['Important claim']
-    assert block['attributes'] == {'type': 'fact', 'cite': '10'}
+    assert block['attributes'] == {'type': 'fact', 'cite': 10}
 
 def test_parse_meta():
     text = "@meta author: Kamran"

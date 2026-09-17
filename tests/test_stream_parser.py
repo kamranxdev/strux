@@ -49,3 +49,39 @@ def test_stream_parser_progressive_events():
     # Close fence
     events3 = list(sp.feed_events("```\n"))
     assert any(e.event_type == StreamEventType.BLOCK_END for e in events3)
+
+def test_stream_parser_incremental_deltas_no_duplication():
+    sp = StreamParser()
+    list(sp.feed_events("```python\n"))
+
+    # Feed token by token without newlines
+    tokens = ["x", " ", "=", " ", "4", "2"]
+    collected_deltas = []
+    for token in tokens:
+        for event in sp.feed_events(token):
+            if event.event_type == StreamEventType.DELTA:
+                collected_deltas.append(event.data)
+
+    # Must be strictly incremental without repetition
+    reconstructed = "".join(collected_deltas)
+    assert reconstructed == "x = 42"
+
+def test_stream_parser_table_events_no_loss():
+    sp = StreamParser()
+    events = []
+    events.extend(sp.feed_events("| Col 1 | Col 2 |\n"))
+    events.extend(sp.feed_events("| Val 1 | Val 2 |\n"))
+    # Next block flushes table
+    events.extend(sp.feed_events("Following paragraph\n"))
+
+    table_ends = [e for e in events if e.event_type == StreamEventType.BLOCK_END and e.kind == 'table']
+    assert len(table_ends) == 1
+    table_block = table_ends[0].data
+    assert table_block['content'] == [['Col 1', 'Col 2'], ['Val 1', 'Val 2']]
+
+def test_stream_parser_close_events():
+    sp = StreamParser()
+    list(sp.feed_events("```python\nx = 1\n"))
+    # Close without fence
+    final_events = list(sp.close_events())
+    assert any(e.event_type == StreamEventType.BLOCK_END for e in final_events)

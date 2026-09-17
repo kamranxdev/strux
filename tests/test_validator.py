@@ -118,3 +118,77 @@ def test_table_row_attribute_validation():
     }
     with pytest.raises(StruxValidationError, match="invalid citation format"):
         validate(ast_bad_cite)
+
+
+def test_validate_heading_hierarchy():
+    # Valid hierarchy: H1 -> H2 -> H3
+    valid_doc = "# Title\n## Section\n### SubSection"
+    assert validate(parse(valid_doc), check_hierarchy=True) is True
+
+    # Invalid hierarchy: H1 -> H3 (skipping H2)
+    invalid_doc = "# Title\n### Deep SubSection"
+    with pytest.raises(StruxValidationError, match="Heading level skipped"):
+        validate(parse(invalid_doc), check_hierarchy=True)
+
+    # Without check_hierarchy=True, it passes
+    assert validate(parse(invalid_doc), check_hierarchy=False) is True
+
+
+def test_lint_document_heading_skip():
+    from strux import lint_document
+    doc = "# Main Title\n### Skipped Level"
+    issues = lint_document(doc)
+    skip_issues = [i for i in issues if i.code == "W001"]
+    assert len(skip_issues) == 1
+    assert "Skipped heading level" in skip_issues[0].message
+    assert skip_issues[0].severity == "warning"
+
+
+def test_lint_document_empty_table():
+    from strux import lint_document
+    doc = "| Col 1 | Col 2 |"
+    issues = lint_document(doc)
+    empty_table_issues = [i for i in issues if i.code == "W002"]
+    assert len(empty_table_issues) == 1
+    assert "no data rows" in empty_table_issues[0].message
+
+
+def test_lint_document_missing_image_alt():
+    from strux import lint_document
+    doc = "Here is an image: ![](https://example.com/logo.png)"
+    issues = lint_document(doc)
+    alt_issues = [i for i in issues if i.code == "W003"]
+    assert len(alt_issues) == 1
+    assert "Image is missing alt text" in alt_issues[0].message
+
+
+def test_lint_document_dangling_citation():
+    from strux import lint_document
+    doc = "# Overview\nThis claim is supported by evidence. {cite:42}"
+    issues = lint_document(doc)
+    dangling = [i for i in issues if i.code == "W004"]
+    assert len(dangling) == 1
+    assert "42" in dangling[0].message
+
+    # With matching @meta reference, no warning
+    resolved_doc = "@meta cite_42:Source description\n# Overview\nThis claim is supported. {cite:42}"
+    assert len([i for i in lint_document(resolved_doc) if i.code == "W004"]) == 0
+
+
+def test_lint_document_unreferenced_factual_claim():
+    from strux import lint_document
+    doc = "It was proven that quantum decoherence happens rapidly."
+    issues = lint_document(doc)
+    claims = [i for i in issues if i.code == "I001"]
+    assert len(claims) == 1
+    assert "Factual or conclusive claim" in claims[0].message
+
+
+def test_lint_document_validation_errors():
+    from strux import lint_document
+    doc = "Unsupported assertion {type:fact}"
+    issues = lint_document(doc)
+    errors = [i for i in issues if i.severity == "error"]
+    assert len(errors) >= 1
+    assert errors[0].code == "E002"
+

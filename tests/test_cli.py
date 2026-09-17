@@ -8,7 +8,7 @@ from strux.cli import main
 @pytest.fixture
 def mock_file(tmp_path):
     f = tmp_path / "valid.strux"
-    f.write_text("# Hello {type:header}\nParagraph text {cite:1}", encoding="utf-8")
+    f.write_text("@meta cite_1:Source\n# Hello {type:header}\nParagraph text {cite:1}", encoding="utf-8")
     return str(f)
 
 @pytest.fixture
@@ -74,3 +74,42 @@ def test_cli_lint(mock_file, capsys):
         main()
     captured = capsys.readouterr()
     assert "Lint Clean" in captured.out
+
+
+def test_cli_stdin_reading(capsys):
+    from io import StringIO
+    sample_strux = "# Stdin Header\nParagraph from stdin."
+    with patch('sys.stdin', StringIO(sample_strux)):
+        with patch.object(sys, 'argv', ['strux', 'parse', '-']):
+            main()
+    captured = capsys.readouterr()
+    assert '"Stdin Header"' in captured.out
+
+    with patch('sys.stdin', StringIO(sample_strux)):
+        with patch.object(sys, 'argv', ['strux', 'validate', '-']):
+            main()
+    captured = capsys.readouterr()
+    assert "Validation Successful" in captured.out
+
+
+def test_cli_html_standalone_flag(mock_file, capsys):
+    with patch.object(sys, 'argv', ['strux', 'html', '--standalone', mock_file]):
+        main()
+    captured = capsys.readouterr()
+    assert "<!DOCTYPE html>" in captured.out
+    assert "katex.min.css" in captured.out
+    assert "<h1>Hello</h1>" in captured.out
+
+
+def test_cli_lint_with_issues(tmp_path, capsys):
+    bad_doc = tmp_path / "bad.strux"
+    bad_doc.write_text("# H1\n### H3 skipped\n| Empty |", encoding="utf-8")
+    with patch.object(sys, 'argv', ['strux', 'lint', str(bad_doc)]):
+        main()
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert "W001" in output
+    assert "W002" in output
+    assert "Skipped heading level" in output
+
+

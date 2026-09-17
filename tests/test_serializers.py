@@ -67,3 +67,60 @@ Paragraph. {cite:42}
     assert "| X | Y |" in md_out
     assert "| --- | --- |" in md_out
     assert "| 1 | 2 |" in md_out
+
+
+def test_ast_to_html_standalone():
+    doc = """# Interactive Report
+A paragraph with equation $E = mc^2$.
+- Item 1"""
+    ast = parse(doc)
+    html_out = ast_to_html(ast, standalone=True, title="My Standalone Report")
+
+    assert "<!DOCTYPE html>" in html_out
+    assert "<title>My Standalone Report</title>" in html_out
+    assert "katex.min.css" in html_out
+    assert "katex.min.js" in html_out
+    assert "<h1>Interactive Report</h1>" in html_out
+    assert "</html>" in html_out
+
+
+def test_ast_to_html_and_markdown_ordered_lists():
+    doc = """1. First step
+2. Second step
+3. Third step"""
+    ast = parse(doc)
+    
+    # HTML should render <ol> and <li>
+    html_out = ast_to_html(ast)
+    assert "<ol>" in html_out
+    assert "<li>First step</li>" in html_out
+    assert "<li>Second step</li>" in html_out
+    assert "</ol>" in html_out
+    assert "<ul>" not in html_out
+
+    # Markdown should preserve ordered numbers
+    md_out = ast_to_markdown(ast)
+    assert "1. First step" in md_out
+    assert "2. Second step" in md_out
+    assert "3. Third step" in md_out
+
+
+def test_table_column_alignment_serializers():
+    doc = """| Metric | Value | Status |
+| :--- | :---: | ---: |
+| Latency | 25ms | OK |"""
+    ast = parse(doc)
+
+    # HTML styles
+    html_out = ast_to_html(ast)
+    assert '<th style="text-align: left;">Metric</th>' in html_out
+    assert '<th style="text-align: center;">Value</th>' in html_out
+    assert '<th style="text-align: right;">Status</th>' in html_out
+    assert '<td style="text-align: left;">Latency</td>' in html_out
+    assert '<td style="text-align: center;">25ms</td>' in html_out
+    assert '<td style="text-align: right;">OK</td>' in html_out
+
+    # Markdown separator
+    md_out = ast_to_markdown(ast)
+    assert "| :--- | :---: | ---: |" in md_out
+
